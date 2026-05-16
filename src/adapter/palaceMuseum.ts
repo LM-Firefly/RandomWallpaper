@@ -10,7 +10,10 @@
 // 3. GET a random page; the response is an HTML fragment containing
 //    `/light/{id}.html` detail links (24 per page by default).
 // 4. Pick a random subset of detail pages and extract the direct
-//    `img.dpm.org.cn/Uploads/...` image URLs from each.
+//    `img.dpm.org.cn/Uploads/...` image URLs from each. Detail pages also
+//    embed UI chrome (share icons such as the Weibo logo under
+//    `img.dpm.org.cn/static/...`) and several resolution variants of the
+//    same artwork — only wallpaper files count, one best-sized variant each.
 
 import { BaseAdapter } from './baseAdapter.js';
 import { Logger } from './../logger.js';
@@ -21,12 +24,14 @@ import type { HistoryEntryData } from './../types.js';
 const DEFAULT_PAGE_URL = 'https://www.dpm.org.cn/lights/royal.html';
 const DEFAULT_MAX_DETAIL_PAGES = 12;
 const DEFAULT_CATEGORY_ID = 624;
+const DEFAULT_DESKTOP_4K_ONLY = true;
 const PAGE_SIZE = 24;
 
 interface PalaceMuseumConfig {
     'page-url'?: string;
     'category-id'?: number | string;
     'max-detail-pages'?: number;
+    'desktop-4k-only'?: boolean;
     'image-regex'?: string;
     'author-name'?: string;
     [key: string]: unknown;
@@ -42,12 +47,19 @@ export class PalaceMuseumAdapter extends BaseAdapter<PalaceMuseumConfig> {
         const cfg = this._config;
         const pageUrl = String(cfg['page-url'] ?? DEFAULT_PAGE_URL).trim() || DEFAULT_PAGE_URL;
         const categoryId = this._toPositiveInt(cfg['category-id'], DEFAULT_CATEGORY_ID);
+        const desktop4kOnly = this._toBool(cfg['desktop-4k-only'], DEFAULT_DESKTOP_4K_ONLY);
         const searchEndpoint = this._deriveSearchEndpoint(pageUrl);
 
         // Step 1: probe page 1 to learn total pages.
         let totalPages = 1;
         try {
-            const firstPage = await this._fetchListPage(searchEndpoint, pageUrl, categoryId, 1);
+            const firstPage = await this._fetchListPage(
+                searchEndpoint,
+                pageUrl,
+                categoryId,
+                1,
+                desktop4kOnly,
+            );
             totalPages = this._extractTotalPages(firstPage) || 1;
         } catch (err) {
             Logger.error(`Palace Museum probe fetch failed: ${String(err)}`, this);
@@ -64,7 +76,13 @@ export class PalaceMuseumAdapter extends BaseAdapter<PalaceMuseumConfig> {
         const pagesToTry = randomPage === 1 ? [1] : [randomPage, 1];
         for (const p of pagesToTry) {
             try {
-                const html = await this._fetchListPage(searchEndpoint, pageUrl, categoryId, p);
+                const html = await this._fetchListPage(
+                    searchEndpoint,
+                    pageUrl,
+                    categoryId,
+                    p,
+                    desktop4kOnly,
+                );
                 for (const url of this._extractDetailPageUrls(html, pageUrl)) {
                     detailUrls.add(url);
                 }
@@ -163,9 +181,21 @@ export class PalaceMuseumAdapter extends BaseAdapter<PalaceMuseumConfig> {
         referer: string,
         categoryId: number,
         page: number,
+        desktop4kOnly: boolean,
     ): Promise<string> {
         const sep = endpoint.includes('?') ? '&' : '?';
-        const url = `${endpoint}${sep}category_id=${categoryId}&p=${page}&pagesize=${PAGE_SIZE}&_=${Date.now()}`;
+        const query = new URLSearchParams({
+            category_id: String(categoryId),
+            p: String(page),
+            pagesize: String(PAGE_SIZE),
+            _: String(Date.now()),
+        });
+        if (desktop4kOnly) {
+            query.set('is_pc', '1');
+            query.set('is_four_k', '1');
+            query.set('is_wap', '0');
+        }
+        const url = `${endpoint}${sep}${query.toString()}`;
         const req = this._bowl.newGetMessage(url, {
             'X-Requested-With': 'XMLHttpRequest',
             'Referer': referer,
@@ -213,31 +243,99 @@ export class PalaceMuseumAdapter extends BaseAdapter<PalaceMuseumConfig> {
         baseUrl: string,
         customPattern: unknown,
     ): void {
-        const patterns: RegExp[] = [];
-
         const rawPattern = String(customPattern ?? '').trim();
         if (rawPattern) {
             try {
-                patterns.push(new RegExp(rawPattern, 'gi'));
+                // Custom pattern is an explicit override: keep one variant per
+                // artwork it matches.
+                const custom = this._matchImages([new RegExp(rawPattern, 'gi')], text, baseUrl);
+                for (const url of this._preferBestResolutions(custom)) bucket.add(url);
             } catch (err) {
                 Logger.warn(`Invalid custom image regex: ${String(err)}`, this);
             }
         }
 
         // img.dpm.org.cn hosts the actual wallpaper files under /Uploads/...
-        patterns.push(
-            /https?:\/\/img\.dpm\.org\.cn\/Uploads\/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>]*)?/gi,
-            // Generic fallback: any absolute image URL on dpm.org.cn.
-            /https?:\/\/[\w.-]*dpm\.org\.cn\/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>]*)?/gi,
+        let urls = this._matchImages(
+            [/https?:\/\/img\.dpm\.org\.cn\/Uploads\/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>]*)?/gi],
+            text,
+            baseUrl,
         );
+        if (urls.length === 0) {
+            // Generic fallback: any absolute image URL on dpm.org.cn, used only
+            // when no wallpaper file under /Uploads/ was found.
+            urls = this._matchImages(
+                [/https?:\/\/[\w.-]*dpm\.org\.cn\/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>]*)?/gi],
+                text,
+                baseUrl,
+            );
+        }
 
+        // A detail page is a single artwork offering several download sizes
+        // (plus e.g. an 800x600 crop); keep only its best desktop variant.
+        const best = this._bestWallpaper(urls);
+        if (best) bucket.add(best);
+    }
+
+    private _matchImages(patterns: RegExp[], text: string, baseUrl: string): string[] {
+        const out = new Set<string>();
         for (const re of patterns) {
             let m: RegExpExecArray | null;
             while ((m = re.exec(text)) !== null) {
                 const abs = this._resolveImageUrl(m[0], baseUrl);
-                if (abs) bucket.add(abs);
+                if (abs) out.add(abs);
             }
         }
+        return Array.from(out).filter((u) => this._isWallpaperUrl(u));
+    }
+
+    /** Drop UI chrome (share icons, logos, ...) served from /static/ paths. */
+    private _isWallpaperUrl(url: string): boolean {
+        try {
+            const pathname = new URL(url).pathname;
+            return !/\/static\//i.test(pathname);
+        } catch {
+            return false;
+        }
+    }
+
+    /** Landscape first, then by area; unsized URLs lose to any sized variant. */
+    private _isBetterWallpaper(
+        cand: { landscape: boolean; area: number },
+        prev: { landscape: boolean; area: number },
+    ): boolean {
+        return cand.landscape !== prev.landscape ? cand.landscape : cand.area > prev.area;
+    }
+
+    private _wallpaperRank(url: string): { landscape: boolean; area: number } {
+        const size = url.match(/_(\d+)-(\d+)-[^./]+(?=\.\w+(?:\?|$))/i);
+        const w = size ? parseInt(size[1], 10) : 0;
+        const h = size ? parseInt(size[2], 10) : 0;
+        return { landscape: w > h, area: w > 0 && h > 0 ? w * h : -1 };
+    }
+
+    private _bestWallpaper(urls: string[]): string | null {
+        let best: { url: string; landscape: boolean; area: number } | null = null;
+        for (const url of urls) {
+            const cand = { url, ...this._wallpaperRank(url) };
+            if (!best || this._isBetterWallpaper(cand, best)) best = cand;
+        }
+        return best?.url ?? null;
+    }
+
+    /**
+     * The detail page lists one wallpaper at several resolutions with names
+     * like `Title_1920-1080-<hash>.jpg`. Keep a single variant per artwork.
+     */
+    private _preferBestResolutions(urls: string[]): string[] {
+        const best = new Map<string, { url: string; landscape: boolean; area: number }>();
+        for (const url of urls) {
+            const rank = this._wallpaperRank(url);
+            const key = url.replace(/_\d+-\d+-[^./]+(?=\.\w+(?:\?|$))/i, '');
+            const prev = best.get(key);
+            if (!prev || this._isBetterWallpaper(rank, prev)) best.set(key, { url, ...rank });
+        }
+        return Array.from(best.values(), (v) => v.url);
     }
 
     private _resolveImageUrl(raw: string, baseUrl: string): string | null {
@@ -280,5 +378,15 @@ export class PalaceMuseumAdapter extends BaseAdapter<PalaceMuseumConfig> {
         const n = Number(v);
         if (!Number.isFinite(n) || n <= 0) return fallback;
         return Math.floor(n);
+    }
+
+    private _toBool(v: unknown, fallback: boolean): boolean {
+        if (typeof v === 'boolean') return v;
+        if (typeof v === 'string') {
+            const s = v.trim().toLowerCase();
+            if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+            if (s === 'false' || s === '0' || s === 'no' || s === 'off') return false;
+        }
+        return fallback;
     }
 }
