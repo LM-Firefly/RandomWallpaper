@@ -16,6 +16,7 @@ mod wallpaper;
 
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_fs::FsExt;
 
 #[tauri::command]
 fn set_wallpaper(path: String) -> Result<(), String> {
@@ -82,6 +83,20 @@ fn open_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Portable mode root: the `data` folder next to the exe, when present (the
+/// portable zip ships one). The path API's `executableDir` is not supported
+/// on Windows, hence this command.
+#[tauri::command]
+fn portable_data_dir() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.join("data");
+    if dir.is_dir() {
+        Some(dir.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -96,6 +111,13 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ))
         .setup(|app| {
+            // Portable mode: extend the fs scope with the `data` folder next to
+            // the exe — the fs scope's `$EXE` variable is not supported on
+            // Windows, so it cannot be declared in the capability file.
+            if let Some(dir) = portable_data_dir() {
+                let _ = app.fs_scope().allow_directory(&dir, true);
+            }
+
             // Build the system tray.
             tray::setup_tray(app.handle())?;
 
@@ -139,6 +161,7 @@ pub fn run() {
             show_settings_window,
             hide_settings_window,
             open_path,
+            portable_data_dir,
             tray::set_tray_labels,
         ])
         .run(tauri::generate_context!())
