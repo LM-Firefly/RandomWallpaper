@@ -353,13 +353,24 @@ export async function renderGeneralTab(host: HTMLElement): Promise<void> {
         'div',
         { class: 'section' },
         el('h2', {}, t('About')),
-        fieldRow(t('Version'), el('span', { class: 'muted' }, `v${appVersion}`)),
-        fieldRow(t('Data folder'), el('span', { class: 'muted' }, dataLocation)),
-        el(
-            'div',
-            { class: 'field-row full' },
-            el('div', { class: 'row-actions' }, checkBtn, releaseBtn),
+        fieldRow(
+            t('Version'),
+            el(
+                'div',
+                {
+                    style:
+                        'display:flex; align-items:center; gap:8px; width:100%;',
+                },
+                el('span', { class: 'muted' }, `v${appVersion}`),
+                el(
+                    'div',
+                    { style: 'margin-left:auto; display:flex; gap:8px;' },
+                    checkBtn,
+                    releaseBtn,
+                ),
+            ),
         ),
+        fieldRow(t('Data folder'), el('span', { class: 'muted' }, dataLocation)),
         el('div', { class: 'field-row full' }, updateStatus),
     );
 
