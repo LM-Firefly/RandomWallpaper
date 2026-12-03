@@ -6,13 +6,13 @@ on:
     workflow_dispatch:
         inputs:
             tag:
-                description: 'Tag to publish (e.g. windows-v0.1.0). Leave blank to use current ref.'
+                description: 'Release tag to publish (e.g. v0.2.0). Leave blank to refresh the rolling prerelease.'
                 required: false
                 default: ''
             prerelease:
-                description: 'Mark the release as prerelease'
+                description: 'Mark the release as prerelease (ignored when tag is blank)'
                 required: false
-                default: 'true'
+                default: 'false'
 
 jobs:
     build:
@@ -65,6 +65,18 @@ jobs:
                       ForEach-Object { Copy-Item $_.FullName -Destination $dest -Force }
                   Get-ChildItem $dest
 
+            - name: Package portable zip
+              shell: pwsh
+              run: |
+                  $conf = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
+                  $stage = Join-Path $env:GITHUB_WORKSPACE "portable-stage"
+                  New-Item -ItemType Directory -Force -Path (Join-Path $stage "data") | Out-Null
+                  Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/RandomWallpaper.exe" (Join-Path $stage "RandomWallpaper.exe")
+                  Set-Content -Path (Join-Path $stage "data/README.txt") -Encoding utf8 -Value "Portable mode: RandomWallpaper keeps its settings, history and cached wallpapers inside this data folder. Delete the folder to fall back to the normal app-data location."
+                  $zip = Join-Path $env:GITHUB_WORKSPACE "windows-artifacts/RandomWallpaper_$($conf.version)_x64-portable.zip"
+                  Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
+                  Get-ChildItem "$env:GITHUB_WORKSPACE/windows-artifacts"
+
             - name: Upload artifacts
               uses: actions/upload-artifact@v4
               with:
@@ -72,19 +84,44 @@ jobs:
                   path: windows-artifacts/*
                   if-no-files-found: error
 
+            - name: Resolve release target
+              id: release
+              shell: pwsh
+              env:
+                  INPUT_TAG: ${{ github.event.inputs.tag }}
+                  INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+              run: |
+                  $tag = "$env:INPUT_TAG".Trim()
+                  $rolling = ($tag -eq '')
+                  if ($rolling) {
+                      $tag = 'prerelease'
+                      $name = 'Windows Prerelease'
+                      $isPre = $true
+                  } else {
+                      $name = $tag
+                      $isPre = "$env:INPUT_PRERELEASE".Trim().ToLower() -ne 'false'
+                  }
+                  "tag=$tag" >> $env:GITHUB_OUTPUT
+                  "name=$name" >> $env:GITHUB_OUTPUT
+                  "prerelease=$($isPre.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+                  "rolling=$($rolling.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+                  "make_latest=$((-not $isPre).ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
             - name: Delete previous prerelease (keep tag)
+              if: steps.release.outputs.rolling == 'true'
               shell: pwsh
               continue-on-error: true
               run: gh release delete prerelease --yes --repo $env:GITHUB_REPOSITORY
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-            - name: Publish GitHub prerelease
+            - name: Publish GitHub release
               uses: softprops/action-gh-release@v2
               with:
-                  tag_name: prerelease
-                  name: Windows Prerelease
-                  prerelease: true
+                  tag_name: ${{ steps.release.outputs.tag }}
+                  name: ${{ steps.release.outputs.name }}
+                  prerelease: ${{ steps.release.outputs.prerelease }}
+                  make_latest: ${{ steps.release.outputs.make_latest }}
                   generate_release_notes: true
                   files: windows-artifacts/*
               env:

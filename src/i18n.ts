@@ -124,6 +124,17 @@ const ZH_CN: Dict = {
     'Failed': '失败',
     'History cleared.': '历史已清空。',
     'Delete all cached wallpapers?': '删除所有缓存的壁纸？',
+    // About / updates
+    'About': '关于',
+    'Version': '版本',
+    'Data folder': '数据文件夹',
+    'Check for updates': '检查更新',
+    'Checking…': '检查中…',
+    'Up to date': '已是最新版本',
+    'New version available': '发现新版本',
+    'Prerelease': '预发布',
+    'Open release page': '打开发布页',
+    'Update check failed': '检查更新失败',
 };
 
 const DE: Dict = {
@@ -244,6 +255,17 @@ const DE: Dict = {
     'Failed': 'Fehlgeschlagen',
     'History cleared.': 'Verlauf gelöscht.',
     'Delete all cached wallpapers?': 'Alle zwischengespeicherten Hintergründe löschen?',
+    // About / updates
+    'About': 'Über',
+    'Version': 'Version',
+    'Data folder': 'Datenordner',
+    'Check for updates': 'Nach Updates suchen',
+    'Checking…': 'Wird geprüft…',
+    'Up to date': 'Aktuell',
+    'New version available': 'Neue Version verfügbar',
+    'Prerelease': 'Vorabversion',
+    'Open release page': 'Release-Seite öffnen',
+    'Update check failed': 'Update-Prüfung fehlgeschlagen',
 };
 
 const DICTS: Record<Locale, Dict> = {

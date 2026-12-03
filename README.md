@@ -75,6 +75,12 @@ State is persisted via the Tauri Store plugin in
 
 The cached wallpaper images live in `%LOCALAPPDATA%\firefly.randomwallpaper\wallpapers\`.
 
+Portable builds (the `*-portable.zip` release asset) are detected by the
+`data` folder next to `RandomWallpaper.exe`. While it exists, the settings
+JSON and cached wallpapers are kept inside that folder, so the whole
+directory can be moved or copied between machines. Delete the folder to
+switch back to the normal app-data location.
+
 ## Tray menu
 
 * **Request New Wallpaper** — fetch + apply now.

@@ -2,6 +2,9 @@
 
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
+import { getVersion } from '@tauri-apps/api/app';
+import { appDataDir } from '@tauri-apps/api/path';
+import { open as openShell } from '@tauri-apps/plugin-shell';
 import { exists, mkdir } from '@tauri-apps/plugin-fs';
 import {
     enable as enableAutostart,
@@ -9,8 +12,13 @@ import {
     isEnabled as isAutostartEnabled,
 } from '@tauri-apps/plugin-autostart';
 
-import { wallpaperCacheDir, defaultFavoritesDir } from './../paths.js';
+import {
+    wallpaperCacheDir,
+    defaultFavoritesDir,
+    portableDataDir,
+} from './../paths.js';
 import { getGeneral, updateGeneral } from './../store.js';
+import { checkForUpdate } from './../updater.js';
 import { wallpaperController } from './../wallpaperController.js';
 import { AfTimer } from './../timer.js';
 import {
@@ -293,6 +301,68 @@ export async function renderGeneralTab(host: HTMLElement): Promise<void> {
         fieldRow(t('Font size'), sizeInput),
     );
 
+    // ─── About section ─────────────────────────────────────────────────
+    let appVersion = 'unknown';
+    try {
+        appVersion = await getVersion();
+    } catch {
+        // version unavailable — leave the placeholder
+    }
+
+    let dataLocation = '';
+    try {
+        dataLocation = (await portableDataDir()) ?? (await appDataDir());
+    } catch {
+        // path unavailable — leave empty
+    }
+
+    const updateStatus = el('span', { class: 'muted' }, '');
+    const releaseBtn = el('button', {}, t('Open release page'));
+    releaseBtn.style.display = 'none';
+    let releaseUrl = '';
+
+    const checkBtn = el('button', {}, t('Check for updates'));
+    checkBtn.addEventListener('click', async () => {
+        checkBtn.setAttribute('disabled', '');
+        releaseBtn.style.display = 'none';
+        updateStatus.textContent = t('Checking…');
+        try {
+            const r = await checkForUpdate();
+            const ver = r.latestVersion ? ` v${r.latestVersion}` : '';
+            const pre = r.prerelease ? ` (${t('Prerelease')})` : '';
+            if (r.upToDate) {
+                updateStatus.textContent = r.latestVersion
+                    ? `${t('Up to date')} (v${r.latestVersion})`
+                    : t('Up to date');
+            } else {
+                updateStatus.textContent = `${t('New version available')}${ver}${pre}`;
+                releaseUrl = r.releaseUrl;
+                releaseBtn.style.display = '';
+            }
+        } catch (err) {
+            updateStatus.textContent = `${t('Update check failed')}: ${String(err)}`;
+        } finally {
+            checkBtn.removeAttribute('disabled');
+        }
+    });
+    releaseBtn.addEventListener('click', () => {
+        if (releaseUrl) void openShell(releaseUrl);
+    });
+
+    const aboutSection = el(
+        'div',
+        { class: 'section' },
+        el('h2', {}, t('About')),
+        fieldRow(t('Version'), el('span', { class: 'muted' }, `v${appVersion}`)),
+        fieldRow(t('Data folder'), el('span', { class: 'muted' }, dataLocation)),
+        el(
+            'div',
+            { class: 'field-row full' },
+            el('div', { class: 'row-actions' }, checkBtn, releaseBtn),
+        ),
+        el('div', { class: 'field-row full' }, updateStatus),
+    );
+
     host.append(
         el('div', { class: 'hero-action' }, requestBtn),
         wallpaperSection,
@@ -301,6 +371,7 @@ export async function renderGeneralTab(host: HTMLElement): Promise<void> {
         startupSection,
         appearanceSection,
         notificationsSection,
+        aboutSection,
     );
 }
 

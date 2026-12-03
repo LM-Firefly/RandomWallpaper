@@ -1,7 +1,10 @@
-// Persistent settings via tauri-plugin-store. A single JSON file under
-// the OS app-data directory holds general settings, sources and history.
+// Persistent settings via tauri-plugin-store. A single JSON file holds
+// general settings, sources and history: in the OS app-data directory by
+// default, or inside the portable `data` folder next to the exe.
 
 import { LazyStore } from '@tauri-apps/plugin-store';
+import { join } from '@tauri-apps/api/path';
+import { portableDataDir } from './paths.js';
 import {
     DEFAULT_GENERAL,
     type GeneralSettings,
@@ -14,14 +17,21 @@ const STORE_FILE = 'random-wallpaper.json';
 
 const ROOT_KEY = 'state';
 
-const lazyStore = new LazyStore(STORE_FILE);
+let lazyStore: LazyStore | null = null;
+
+async function getStore(): Promise<LazyStore> {
+    if (lazyStore) return lazyStore;
+    const portable = await portableDataDir();
+    lazyStore = new LazyStore(portable ? await join(portable, STORE_FILE) : STORE_FILE);
+    return lazyStore;
+}
 
 let cache: PersistedState | null = null;
 const listeners = new Set<(s: PersistedState) => void>();
 
 async function read(): Promise<PersistedState> {
     if (cache) return cache;
-    const raw = (await lazyStore.get<PersistedState>(ROOT_KEY)) ?? null;
+    const raw = (await (await getStore()).get<PersistedState>(ROOT_KEY)) ?? null;
     cache = raw
         ? {
               general: { ...DEFAULT_GENERAL, ...(raw.general ?? {}) },
@@ -34,8 +44,9 @@ async function read(): Promise<PersistedState> {
 
 async function flush(): Promise<void> {
     if (!cache) return;
-    await lazyStore.set(ROOT_KEY, cache);
-    await lazyStore.save();
+    const store = await getStore();
+    await store.set(ROOT_KEY, cache);
+    await store.save();
     for (const fn of listeners) fn(cache);
 }
 
