@@ -2,7 +2,7 @@
 
 import { BaseAdapter } from './baseAdapter.js';
 import { Logger } from './../logger.js';
-import { getRandomNumber } from './../utils.js';
+import { shuffleArray } from './../utils.js';
 import { makeHistoryEntry } from './../history.js';
 import type { HistoryEntryData } from './../types.js';
 
@@ -89,8 +89,11 @@ export class RedditAdapter extends BaseAdapter<RedditConfig> {
             throw result;
         }
 
-        for (let i = 0; i < filtered.length && result.length < count; i++) {
-            const sub = filtered[getRandomNumber(filtered.length)].data;
+        // Walk a shuffled order so each submission is considered exactly once;
+        // random index draws would repeat submissions and come up short.
+        for (const child of shuffleArray(filtered)) {
+            if (result.length >= count) break;
+            const sub = child.data;
             const downloadUrl = sub.preview.images[0].source.url.replace(/&amp;/g, '&');
             if (this._isImageBlocked(this._baseName(downloadUrl))) continue;
 
