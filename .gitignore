@@ -8,7 +8,6 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 npm-install.log
-pnpm-lock.yaml
 
 # ─── Rust / Tauri backend ─────────────────────────────────────────────
 src-tauri/target/
