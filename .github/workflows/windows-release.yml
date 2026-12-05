@@ -1,12 +1,12 @@
-name: Windows release (Tauri)
-run-name: Build Windows installers and publish prerelease
+name: Windows release (MyGo native)
+run-name: Build native Windows executable and publish release
 
 on:
     push:
     workflow_dispatch:
         inputs:
             tag:
-                description: 'Release tag to publish (e.g. v0.2.0). Leave blank to refresh the rolling prerelease.'
+                description: 'Release tag to publish (e.g. v0.3.0). Leave blank to refresh the rolling prerelease.'
                 required: false
                 default: ''
             prerelease:
@@ -18,69 +18,47 @@ jobs:
     build:
         name: Build (windows-latest)
         runs-on: windows-latest
+        outputs:
+            tag: ${{ steps.release.outputs.tag }}
         permissions:
             contents: write
         steps:
             - name: Checkout
               uses: actions/checkout@v4
 
-            - name: Set up pnpm
-              uses: pnpm/action-setup@v4
+            - name: Set up Go
+              uses: actions/setup-go@v5
               with:
-                  version: 12
-                  run_install: false
+                  go-version: '1.27.x'
+                  cache: true
 
-            - name: Set up Node.js
-              uses: actions/setup-node@v4
-              with:
-                  node-version: 25
-
-            - name: Set up Rust (stable, MSVC)
-              uses: dtolnay/rust-toolchain@stable
-              with:
-                  toolchain: stable
-                  targets: x86_64-pc-windows-msvc
-
-            - name: Cache cargo registry & target
-              uses: Swatinem/rust-cache@v2
-              with:
-                  workspaces: windows/src-tauri
-
-            - name: Install npm dependencies
-              run: pnpm install --frozen-lockfile
-
-            - name: Type-check
-              run: pnpm exec tsc --noEmit
-
-            - name: Build Tauri (NSIS + MSI)
-              run: pnpm exec tauri build --target x86_64-pc-windows-msvc
+            - name: Build native release
+              run: go build -trimpath -ldflags "-s -w -H windowsgui" -o bin/RandomWallpaper.exe .
 
             - name: Collect artifacts
               shell: pwsh
               run: |
                   $dest = "$env:GITHUB_WORKSPACE/windows-artifacts"
                   New-Item -ItemType Directory -Force -Path $dest | Out-Null
-                  $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
-                  Get-ChildItem -Path $bundle -Recurse -Include *.exe,*.msi,*.exe.sig,*.msi.sig |
-                      ForEach-Object { Copy-Item $_.FullName -Destination $dest -Force }
+                  Copy-Item "bin/RandomWallpaper.exe" "$dest/RandomWallpaper.exe"
                   Get-ChildItem $dest
 
             - name: Package portable zip
               shell: pwsh
               run: |
-                  $conf = Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json
+                  $ver = (Select-String -Path main.go -Pattern 'const version = "([^"]+)"').Matches[0].Groups[1].Value
                   $stage = Join-Path $env:GITHUB_WORKSPACE "portable-stage"
                   New-Item -ItemType Directory -Force -Path (Join-Path $stage "data") | Out-Null
-                  Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/RandomWallpaper.exe" (Join-Path $stage "RandomWallpaper.exe")
+                  Copy-Item "bin/RandomWallpaper.exe" (Join-Path $stage "RandomWallpaper.exe")
                   Set-Content -Path (Join-Path $stage "data/README.txt") -Encoding utf8 -Value "Portable mode: RandomWallpaper keeps its settings, history and cached wallpapers inside this data folder. Delete the folder to fall back to the normal app-data location."
-                  $zip = Join-Path $env:GITHUB_WORKSPACE "windows-artifacts/RandomWallpaper_$($conf.version)_x64-portable.zip"
+                  $zip = Join-Path $env:GITHUB_WORKSPACE "windows-artifacts/RandomWallpaper_${ver}_x64-portable.zip"
                   Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
                   Get-ChildItem "$env:GITHUB_WORKSPACE/windows-artifacts"
 
             - name: Upload artifacts
               uses: actions/upload-artifact@v4
               with:
-                  name: windows-installers
+                  name: windows-native
                   path: windows-artifacts/*
                   if-no-files-found: error
 
@@ -126,3 +104,60 @@ jobs:
                   files: windows-artifacts/*
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    android:
+        name: Build (android)
+        runs-on: ubuntu-latest
+        needs: build
+        permissions:
+            contents: write
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Set up Go
+              uses: actions/setup-go@v5
+              with:
+                  go-version: '1.27.x'
+                  cache: true
+
+            - name: Set up Java
+              uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: '17'
+
+            - name: Install Android SDK packages
+              env:
+                  ANDROID_HOME: /usr/local/lib/android/sdk
+              run: |
+                  SDKMANAGER=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager | head -1)
+                  yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+                  "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+            - name: Install mygo CLI
+              run: go install github.com/egoist/mygo/cmd/mygo@latest
+
+            - name: Build Android package
+              env:
+                  ANDROID_HOME: /usr/local/lib/android/sdk
+                  ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+              run: mygo build -platform android
+
+            - name: Upload artifacts
+              uses: actions/upload-artifact@v4
+              with:
+                  name: android-build
+                  path: |
+                      dist/android/*.apk
+                      dist/android/*.aab
+                  if-no-files-found: error
+
+            - name: Attach Android packages to release
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  TAG: ${{ needs.build.outputs.tag }}
+              run: |
+                  if [ -n "$TAG" ]; then
+                      gh release upload "$TAG" dist/android/*.apk dist/android/*.aab --clobber --repo "$GITHUB_REPOSITORY"
+                  fi

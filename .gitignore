@@ -1,22 +1,10 @@
-# ─── Node / Vite frontend ─────────────────────────────────────────────
-node_modules/
-dist/
-.vite/
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-npm-install.log
-
-# ─── Rust / Tauri backend ─────────────────────────────────────────────
+# ─── Rust build output ────────────────────────────────────────────────
 src-tauri/target/
-src-tauri/gen/schemas/
+*.log
 
-# Tauri release bundles (large; produce locally with `pnpm tauri build`)
-src-tauri/release/
-src-tauri/WixTools*/
-src-tauri/NSIS/
+# ─── Go / MyGo build output ───────────────────────────────────────────
+bin/
+*.exe
 
 # ─── OS / Editor cruft ────────────────────────────────────────────────
 .DS_Store

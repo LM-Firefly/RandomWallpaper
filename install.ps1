@@ -1,16 +1,12 @@
-# Install script: builds the project and runs the freshest NSIS installer.
+# Build and launch the native MyGo executable (portable; no installer / WebView2).
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     & "$PSScriptRoot/build.ps1"
-    $bundleRoot = Join-Path $PSScriptRoot 'src-tauri/target/release/bundle'
-    if (-not (Test-Path $bundleRoot)) { throw "Bundle directory not found: $bundleRoot" }
-    $installer = Get-ChildItem -Path $bundleRoot -Recurse -Include '*.exe', '*.msi' |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if (-not $installer) { throw 'No installer found in target/release/bundle.' }
-    Write-Host "Launching installer: $($installer.FullName)" -ForegroundColor Green
-    Start-Process -FilePath $installer.FullName
+    $exe = Join-Path $PSScriptRoot 'bin\RandomWallpaper.exe'
+    if (-not (Test-Path $exe)) { throw "Executable not found: $exe" }
+    Write-Host "Launching: $exe" -ForegroundColor Green
+    Start-Process -FilePath $exe
 } finally {
     Pop-Location
 }

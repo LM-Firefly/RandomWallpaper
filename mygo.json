@@ -1,0 +1,9 @@
+{
+    "name": "RandomWallpaper",
+    "identifier": "firefly.randomwallpaper",
+    "version": "0.3.0",
+    "android": {
+        "permissions": ["SET_WALLPAPER"],
+        "minSdk": 26
+    }
+}
