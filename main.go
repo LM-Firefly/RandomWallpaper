@@ -15,7 +15,7 @@ import (
 //go:embed assets/icon.png
 var iconPNG []byte
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 type app struct {
 	state        PersistedState
@@ -29,11 +29,17 @@ type app struct {
 	newType      SourceType
 	thumbs       map[string]*ui.Bitmap
 	loading      map[string]bool
+	bgKey        string
+	bgWant       string
+	bgBad        string
+	bgBm         *ui.Bitmap
 	previewOpen  bool
 	previewPath  string
+	previewZoom  float32
+	previewOff   ui.Point
 	quitting     bool
 	fonts        map[string]bool
-	grid         ui.GridState
+	page         ui.ScrollState
 	updateMsg    string
 	releaseURL   string
 	win          *mygo.Window
@@ -170,10 +176,10 @@ func (a *app) fetchAll() ([]HistoryEntry, error) {
 	}
 	if a.state.General.MultipleDisplays && len(fetched) >= monitors {
 		for i := 0; i < monitors; i++ {
-			_ = SetWallpaperForMonitor(i, fetched[i].Path)
+			_ = SetWallpaperForMonitor(i, fetched[i].Path, a.state.General.ScalingMode)
 		}
 	} else {
-		if err := SetWallpaperAll(fetched[0].Path); err != nil {
+		if err := SetWallpaperAll(fetched[0].Path, a.state.General.ScalingMode); err != nil {
 			logError("wallpaper", "set: %v", err)
 			return nil, err
 		}
@@ -255,16 +261,24 @@ func (a *app) setupTray() {
 	})
 	t.SetMenu(m)
 	t.OnClick(func() { a.win.Show(); a.win.Focus() })
+	// The notification area can refuse the icon once while explorer starts up,
+	// and only tells a running icon when explorer restarts: ask where the icon is a few times,
+	// which adds it again if it was refused.
+	go func() {
+		for range 5 {
+			time.Sleep(2 * time.Second)
+			t.Bounds()
+		}
+	}()
 }
 
 func main() {
 	// Debug hook: apply one image through the wallpaper path and exit,
-	// exercising the same code the app uses (no visible change when the
-	// path is the current wallpaper).
+	// exercising the same code the app uses (no visible change when the path is the current wallpaper).
 	if len(os.Args) == 3 && os.Args[1] == "--set-wallpaper" {
 		setLogLevel(lvlDebug)
 		logInfo("test", "begin %s", os.Args[2])
-		err := SetWallpaperAll(os.Args[2])
+		err := SetWallpaperAll(os.Args[2], "fill")
 		if err == nil {
 			logInfo("test", "SetWallpaperAll ok")
 		} else {
@@ -276,6 +290,14 @@ func main() {
 	setLocale(a.state.General.Language)
 	setLogLevel(a.state.General.LogLevel)
 	logInfo("app", "started version=%s portable=%v", version, portableDataDir() != "")
+	// --minimized is what autostart registers: hiding on launch comes from the start-minimized setting then,
+	// so a double-click always shows the window, even with the setting on.
+	minimized := false
+	for _, arg := range os.Args[1:] {
+		if arg == "--minimized" {
+			minimized = true
+		}
+	}
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Random Wallpaper", Width: 900, Height: 700, MinWidth: 720, MinHeight: 560,
@@ -285,8 +307,8 @@ func main() {
 		if err := a.win.SetIcon(iconPNG); err != nil {
 			logWarn("window", "set icon: %v", err)
 		}
-		// Close hides to the tray instead of quitting; Quit is in the tray
-		// menu, which sets quitting so the close is allowed through.
+		// Close hides to the tray instead of quitting; Quit is in the tray menu,
+		// which sets quitting so the close is allowed through.
 		a.win.OnClose(func(e *mygo.CloseEvent) {
 			if a.quitting {
 				return
@@ -294,7 +316,7 @@ func main() {
 			e.PreventDefault()
 			a.win.Hide()
 		})
-		if a.state.General.StartMinimized {
+		if minimized && a.state.General.StartMinimized {
 			a.win.Hide()
 		}
 		if a.state.General.FetchOnStartup {

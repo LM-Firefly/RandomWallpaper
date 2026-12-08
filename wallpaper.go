@@ -5,19 +5,20 @@ package main
 // IDesktopWallpaper COM via syscall (no cgo).
 //
 // Two traps this file works around:
-//   - IDesktopWallpaper is an out-of-proc COM server: a NULL monitorID
-//     ("all monitors") hits RPC_X_NULL_REF_POINTER in the proxy stub, so
-//     every monitor is set by its own device path.
-//   - UTF-16 buffers passed as uintptr must be kept alive across the call
-//     (runtime.KeepAlive), or the GC can reclaim them mid-call and crash.
+//   - IDesktopWallpaper is an out-of-proc COM server: a NULL monitorID ("all monitors") hits RPC_X_NULL_REF_POINTER in the proxy stub,
+//     so every monitor is set by its own device path.
+//   - UTF-16 buffers passed as uintptr must be kept alive across the call (runtime.KeepAlive), or the GC can reclaim them mid-call and crash.
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -38,6 +39,39 @@ func spiSetWallpaper(path string) error {
 		return fmt.Errorf("SystemParametersInfo: %v", err)
 	}
 	return nil
+}
+
+// systemWallpaperPath is the wallpaper file the desktop currently shows, or "" when it cannot be read (e.g. a solid colour).
+// The shell's own record comes first, since SPI_GETDESKWALLPAPER can lag behind: it still pointed at a stale
+// TranscodedWallpaper while the desktop already showed the picture the app had set.
+func systemWallpaperPath() string {
+	if p := shellWallpaperPath(); p != "" {
+		return p
+	}
+	buf := make([]uint16, 4096)
+	r, _, _ := procSystemParameters.Call(0x73, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), 0)
+	runtime.KeepAlive(buf)
+	if r == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf)
+}
+
+// shellWallpaperPath is BackgroundHistoryPath0, which the Windows 11 shell writes for every wallpaper it applies, whether set here or elsewhere.
+func shellWallpaperPath() string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers`, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	p, _, err := k.GetStringValue("BackgroundHistoryPath0")
+	if err != nil || p == "" {
+		return ""
+	}
+	if st, err := os.Stat(p); err != nil || st.IsDir() {
+		return ""
+	}
+	return p
 }
 
 type guid struct {
@@ -92,7 +126,7 @@ func setOne(iface uintptr, monitorID uintptr, wide *uint16) uintptr {
 	return hr
 }
 
-func SetWallpaperAll(path string) error {
+func SetWallpaperAll(path, mode string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	comInit()
@@ -149,7 +183,7 @@ func MonitorCount() (int, error) {
 	return int(count), nil
 }
 
-func SetWallpaperForMonitor(index int, path string) error {
+func SetWallpaperForMonitor(index int, path, mode string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	comInit()
@@ -186,3 +220,11 @@ func SetPosition(mode string) error {
 	}
 	return nil
 }
+
+// CanCropWallpaper reports that Windows has no crop UI of its own: the desktop's scaling modes cover it.
+func CanCropWallpaper() bool { return false }
+
+func CropAndSetWallpaper(path string) error { return errors.ErrUnsupported }
+
+// CanScrollWallpaper reports that Windows has no scrolling wallpaper: the desktop's scaling modes cover it.
+func CanScrollWallpaper() bool { return false }

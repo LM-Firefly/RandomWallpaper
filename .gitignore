@@ -5,6 +5,8 @@ src-tauri/target/
 # ─── Go / MyGo build output ───────────────────────────────────────────
 bin/
 *.exe
+.mygo/
+dist/
 
 # ─── OS / Editor cruft ────────────────────────────────────────────────
 .DS_Store

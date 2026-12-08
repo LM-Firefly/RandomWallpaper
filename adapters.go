@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const ua = "RandomWallpaperWindows/0.3"
+const ua = "RandomWallpaperWindows/0.3.1"
 
 func httpGet(u string, hdr map[string]string) ([]byte, error) {
 	req, err := http.NewRequest("GET", u, nil)

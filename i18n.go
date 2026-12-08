@@ -42,7 +42,7 @@ var zh = map[string]string{
 	"Request New Wallpaper": "获取新壁纸", "Settings": "设置", "Quit": "退出",
 	"Open Save Folder": "打开保存文件夹", "Clear History": "清空历史", "Browse": "浏览",
 	"Add Source": "添加来源", "Edit": "编辑", "Delete": "删除", "Save": "保存",
-	"Set as wallpaper": "设为壁纸", "Open Link": "打开链接",
+	"Set as wallpaper": "设为壁纸", "Open Link": "打开链接", "Crop": "裁剪",
 	"Wallpaper": "壁纸", "Auto-Fetching": "自动获取", "Startup": "启动",
 	"Notifications & Logs": "通知与日志", "Appearance": "外观", "About": "关于",
 	"Scaling mode": "缩放模式", "Fill": "填充", "Fit": "适应", "Stretch": "拉伸",
@@ -74,6 +74,7 @@ var zh = map[string]string{
 	"Enabled": "启用", "Name": "名称", "Type": "类型",
 	"Idle": "空闲", "Fetching…": "获取中…",
 	"Close": "关闭",
+	"Increase": "增加", "Decrease": "减少",
 }
 
 var de = map[string]string{
@@ -82,10 +83,11 @@ var de = map[string]string{
 	"Open Save Folder": "Speicherordner öffnen", "Clear History": "Verlauf löschen",
 	"Browse": "Durchsuchen", "Add Source": "Quelle hinzufügen", "Edit": "Bearbeiten",
 	"Delete": "Löschen", "Save": "Speichern", "Set as wallpaper": "Als Hintergrund setzen",
-	"Open Link": "Link öffnen", "About": "Über", "Version": "Version",
+	"Open Link": "Link öffnen", "Crop": "Zuschneiden", "About": "Über", "Version": "Version",
 	"Data folder": "Datenordner", "Check for updates": "Nach Updates suchen",
 	"Up to date": "Aktuell", "New version available": "Neue Version verfügbar",
 	"Open release page": "Release-Seite öffnen", "Update check failed": "Update-Prüfung fehlgeschlagen",
 	"Failed": "Fehlgeschlagen", "Language": "Sprache", "Auto (system)": "Automatisch (System)",
 	"Close": "Schließen",
+	"Increase": "Erhöhen", "Decrease": "Verringern",
 }
