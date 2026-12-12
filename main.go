@@ -4,7 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,37 +15,112 @@ import (
 //go:embed assets/icon.png
 var iconPNG []byte
 
-const version = "0.3.1"
+const version = "0.3.2"
+
+// settingsSignals are the general settings the view edits, as signals; watchSettings copies them into the persisted state.
+type settingsSignals struct {
+	scaling      *ui.Signal[string]
+	multiDisplay *ui.Signal[bool]
+	syncLock     *ui.Signal[bool]
+	postCommand  *ui.Signal[string]
+	histLen      *ui.Signal[int]
+	favFolder    *ui.Signal[string]
+	autoFetch    *ui.Signal[bool]
+	hours        *ui.Signal[int]
+	minutes      *ui.Signal[int]
+	fetchStartup *ui.Signal[bool]
+	startWithWin *ui.Signal[bool]
+	startMin     *ui.Signal[bool]
+	fontSize     *ui.Signal[int]
+	fontFamily   *ui.Signal[string]
+	notify       *ui.Signal[bool]
+	logLevel     *ui.Signal[int]
+	language     *ui.Signal[string]
+}
 
 type app struct {
-	state        PersistedState
-	tab          int
-	status       string
-	fetching     bool
-	checking     bool
-	confirmClear bool
-	editorOpen   bool
-	editing      *SourceMeta
-	newType      SourceType
-	thumbs       map[string]*ui.Bitmap
-	loading      map[string]bool
-	bgKey        string
-	bgWant       string
-	bgBad        string
-	bgBm         *ui.Bitmap
-	previewOpen  bool
-	previewPath  string
-	previewZoom  float32
-	previewOff   ui.Point
-	quitting     bool
-	fonts        map[string]bool
-	page         ui.ScrollState
-	updateMsg    string
-	releaseURL   string
-	win          *mygo.Window
-	tray         *mygo.Tray
-	lastFetch    time.Time
-	saveSig      string
+	state       PersistedState
+	g           settingsSignals
+	tab         *ui.Signal[int]
+	status      *ui.Signal[string]
+	fetching    *ui.Signal[bool]
+	checking    *ui.Signal[bool]
+	clearAsk    *ui.Signal[bool]
+	editing     *ui.Signal[*SourceMeta]
+	preview     *ui.Signal[*previewState]
+	newType     *ui.Signal[string]
+	updateMsg   *ui.Signal[string]
+	releaseURL  *ui.Signal[string]
+	langVer     *ui.Signal[int]
+	sources     *ui.Signal[[]SourceMeta]
+	history     *ui.Signal[[]HistoryEntry]
+	srcOn       map[string]*ui.Signal[bool]
+	size        ui.Reader[ui.Size]
+	bms         map[string]*ui.Signal[*ui.Bitmap]
+	bg          *ui.Signal[*ui.Bitmap]
+	bgKey       string
+	bgWant      string
+	bgBad       string
+	previewZoom *ui.Signal[float32]
+	previewOff  *ui.Signal[ui.Point]
+	panning     bool
+	panFrom     float32
+	panDy       float32
+	panLastY    float32
+	quitting    bool
+	fonts       map[string]bool
+	page        *ui.ScrollState
+	win         *mygo.Window
+	tray        *mygo.Tray
+	lastFetch   time.Time
+	saveSig     string
+}
+
+func newApp(state PersistedState) *app {
+	g := state.General
+	return &app{
+		state:       state,
+		tab:         ui.NewSignal(0),
+		status:      ui.NewSignal(tr("Idle")),
+		fetching:    ui.NewSignal(false),
+		checking:    ui.NewSignal(false),
+		clearAsk:    ui.NewSignal(false),
+		editing:     ui.NewSignal[*SourceMeta](nil),
+		preview:     ui.NewSignal[*previewState](nil),
+		newType:     ui.NewSignal(AllSourceTypes()[0].Label()),
+		updateMsg:   ui.NewSignal(""),
+		releaseURL:  ui.NewSignal(""),
+		langVer:     ui.NewSignal(0),
+		sources:     ui.NewSignalFunc(append([]SourceMeta(nil), state.Sources...), nil),
+		history:     ui.NewSignalFunc(append([]HistoryEntry(nil), state.History...), slices.Equal),
+		srcOn:       map[string]*ui.Signal[bool]{},
+		bms:         map[string]*ui.Signal[*ui.Bitmap]{},
+		bg:          ui.NewSignal[*ui.Bitmap](nil),
+		previewZoom: ui.NewSignal[float32](1),
+		previewOff:  ui.NewSignal(ui.Point{}),
+		fonts:       map[string]bool{},
+		page:        ui.NewScrollState(),
+		lastFetch:   time.Now(),
+		g: settingsSignals{
+			scaling:      ui.NewSignal(g.ScalingMode),
+			multiDisplay: ui.NewSignal(g.MultipleDisplays),
+			syncLock:     ui.NewSignal(g.SyncLockScreen),
+			postCommand:  ui.NewSignal(g.GeneralPostCommand),
+			histLen:      ui.NewSignal(g.HistoryLength),
+			favFolder:    ui.NewSignal(g.FavoritesFolder),
+			autoFetch:    ui.NewSignal(g.AutoFetch),
+			hours:        ui.NewSignal(g.Hours),
+			minutes:      ui.NewSignal(g.Minutes),
+			fetchStartup: ui.NewSignal(g.FetchOnStartup),
+			startWithWin: ui.NewSignal(g.StartWithWindows),
+			startMin:     ui.NewSignal(g.StartMinimized),
+			fontSize:     ui.NewSignal(g.FontSize),
+			fontFamily:   ui.NewSignal(g.FontFamily),
+			notify:       ui.NewSignal(g.ShowNotifications),
+			logLevel:     ui.NewSignal(g.LogLevel),
+			language:     ui.NewSignal(g.Language),
+		},
+	}
 }
 
 func atoi(s string) int {
@@ -86,49 +161,55 @@ func (a *app) clearHistory() {
 	for _, e := range a.state.History {
 		_ = os.Remove(e.Path)
 	}
+	a.history.Set(nil)
 	a.state.History = nil
-	a.thumbs = map[string]*ui.Bitmap{}
+	a.bms = map[string]*ui.Signal[*ui.Bitmap]{}
 	_ = saveState(a.state)
 	logInfo("history", "cleared")
-	a.status = tr("History cleared.")
+	a.status.Set(tr("History cleared."))
 }
 
 func (a *app) spawnFetch() {
-	if a.fetching {
+	if a.fetching.Peek() {
 		return
 	}
-	a.fetching = true
-	a.status = tr("Fetching…")
+	a.fetching.Set(true)
+	a.status.Set(tr("Fetching…"))
+	a.syncGeneral()
+	sources := append([]SourceMeta(nil), a.state.Sources...)
 	go func() {
-		entries, err := a.fetchAll()
+		entries, err := a.fetchAll(sources)
 		a.win.Update(func() {
-			a.fetching = false
+			a.fetching.Set(false)
 			if err != nil {
 				logError("fetch", "%v", err)
-				a.status = tr("Failed") + ": " + err.Error()
+				a.status.Set(tr("Failed") + ": " + err.Error())
 				return
 			}
-			a.state.History = append(entries, a.state.History...)
-			max := a.state.General.HistoryLength
-			if max < 2 {
-				max = 2
+			hist := append(entries, a.history.Peek()...)
+			limit := a.state.General.HistoryLength
+			if limit < 2 {
+				limit = 2
 			}
-			for len(a.state.History) > max {
-				old := a.state.History[len(a.state.History)-1]
-				a.state.History = a.state.History[:len(a.state.History)-1]
+			for len(hist) > limit {
+				old := hist[len(hist)-1]
+				hist = hist[:len(hist)-1]
 				_ = os.Remove(old.Path)
-				delete(a.thumbs, old.Path)
+				delete(a.bms, fmt.Sprintf("480:%s", old.Path))
 			}
+			a.history.Set(hist)
+			a.state.History = hist
 			_ = saveState(a.state)
-			a.status = tr("Idle")
+			a.refreshBackdrop()
+			a.status.Set(tr("Idle"))
 		})
 	}()
 }
 
-func (a *app) fetchAll() ([]HistoryEntry, error) {
+func (a *app) fetchAll(sources []SourceMeta) ([]HistoryEntry, error) {
 	logInfo("fetch", "start")
 	var enabled []SourceMeta
-	for _, s := range a.state.Sources {
+	for _, s := range sources {
 		if s.Enabled {
 			enabled = append(enabled, s)
 		}
@@ -210,32 +291,32 @@ func download(url string) ([]byte, error) {
 }
 
 func (a *app) spawnUpdateCheck() {
-	if a.checking {
+	if a.checking.Peek() {
 		return
 	}
-	a.checking = true
-	a.updateMsg = tr("Checking…")
+	a.checking.Set(true)
+	a.updateMsg.Set(tr("Checking…"))
 	go func() {
 		res, err := checkUpdate()
 		a.win.Update(func() {
-			a.checking = false
+			a.checking.Set(false)
 			if err != nil {
-				a.updateMsg = tr("Update check failed") + ": " + err.Error()
+				a.updateMsg.Set(tr("Update check failed") + ": " + err.Error())
 				return
 			}
-			a.releaseURL = res.ReleaseURL
+			a.releaseURL.Set(res.ReleaseURL)
 			if res.UpToDate {
 				if res.LatestVersion == "" {
-					a.updateMsg = tr("Up to date")
+					a.updateMsg.Set(tr("Up to date"))
 				} else {
-					a.updateMsg = fmt.Sprintf("%s (v%s)", tr("Up to date"), res.LatestVersion)
+					a.updateMsg.Set(fmt.Sprintf("%s (v%s)", tr("Up to date"), res.LatestVersion))
 				}
 			} else {
 				pre := ""
 				if res.Prerelease {
 					pre = " (" + tr("Prerelease") + ")"
 				}
-				a.updateMsg = fmt.Sprintf("%s v%s%s", tr("New version available"), res.LatestVersion, pre)
+				a.updateMsg.Set(fmt.Sprintf("%s v%s%s", tr("New version available"), res.LatestVersion, pre))
 			}
 		})
 	}()
@@ -286,7 +367,7 @@ func main() {
 		}
 		return
 	}
-	a := &app{state: loadState(), thumbs: map[string]*ui.Bitmap{}, loading: map[string]bool{}, fonts: map[string]bool{}, status: tr("Idle"), lastFetch: time.Now()}
+	a := newApp(loadState())
 	setLocale(a.state.General.Language)
 	setLogLevel(a.state.General.LogLevel)
 	logInfo("app", "started version=%s portable=%v", version, portableDataDir() != "")
@@ -326,8 +407,9 @@ func main() {
 			for {
 				time.Sleep(30 * time.Second)
 				a.win.Update(func() {
+					a.refreshBackdrop()
 					g := a.state.General
-					if !g.AutoFetch || a.fetching {
+					if !g.AutoFetch || a.fetching.Peek() {
 						return
 					}
 					interval := time.Duration(max(1, g.Hours*60+g.Minutes)) * time.Minute
@@ -344,5 +426,3 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-var _ = filepath.Join

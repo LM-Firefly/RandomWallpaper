@@ -9,26 +9,40 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// applyTheme wires the user's font family / size into the MyGo theme.
-func (a *app) applyTheme(c *ui.Context) {
-	t := *c.Theme()
-	t.FontSize = float32(a.state.General.FontSize)
-	fam := strings.Trim(strings.TrimSpace(a.state.General.FontFamily), "'\"")
-	if fam != "" {
-		if !a.fonts[fam] {
-			if data := loadSystemFont(fam); data != nil {
-				if err := ui.RegisterFont(data, fam); err == nil {
-					a.fonts[fam] = true
+// themeKey is what the theme depends on: compare by value so the Watch only reapplies when the font settings really change.
+type themeKey struct {
+	size int
+	fam  string
+}
+
+// applyThemeEffect wires the user's font family / size into the MyGo theme, following the settings as they change.
+// SetThemes keeps the window on the system's light/dark appearance; SetTheme would pin it.
+func (a *app) applyThemeEffect() {
+	ui.Watch(func() themeKey {
+		return themeKey{
+			size: a.g.fontSize.Get(),
+			fam:  strings.Trim(strings.TrimSpace(a.g.fontFamily.Get()), "'\""),
+		}
+	}, func(k, _ themeKey) {
+		c := ui.Current()
+		if k.fam != "" && !a.fonts[k.fam] {
+			if data := loadSystemFont(k.fam); data != nil {
+				if err := ui.RegisterFont(data, k.fam); err == nil {
+					a.fonts[k.fam] = true
 				}
 			}
 		}
-		if a.fonts[fam] {
-			t.Font = fam
+		light := *ui.LightTheme()
+		dark := *ui.DarkTheme()
+		for _, t := range []*ui.Theme{&light, &dark} {
+			t.FontSize = float32(k.size)
+			t.Font = ""
+			if k.fam != "" && a.fonts[k.fam] {
+				t.Font = k.fam
+			}
 		}
-	} else {
-		t.Font = ""
-	}
-	c.SetTheme(&t)
+		c.SetThemes(&light, &dark)
+	})
 }
 
 func loadSystemFont(name string) []byte {

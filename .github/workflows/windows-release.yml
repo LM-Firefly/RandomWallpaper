@@ -136,7 +136,7 @@ jobs:
                   "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 
             - name: Install mygo CLI
-              run: go install github.com/egoist/mygo/cmd/mygo@latest
+              run: go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11
 
             - name: Build Android package
               env:
