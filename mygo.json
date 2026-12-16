@@ -2,8 +2,16 @@
     "name": "RandomWallpaper",
     "identifier": "firefly.randomwallpaper",
     "version": "0.3.2",
+    "icon": "assets/icon.png",
     "android": {
+        "identifier": "com.github.lmfirefly.randomwallpaper",
+        "keystore": ".github/workflows/RandomWallpaper.keystore",
+        "keyAlias": "randomwallpaper",
         "permissions": ["SET_WALLPAPER"],
-        "minSdk": 26
+        "minSdk": 26,
+        "adaptiveIcon": {
+            "foreground": "assets/icon-adaptive.png",
+            "background": "#ffffff"
+        }
     }
 }

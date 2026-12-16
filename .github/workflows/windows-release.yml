@@ -24,10 +24,10 @@ jobs:
             contents: write
         steps:
             - name: Checkout
-              uses: actions/checkout@v4
+              uses: actions/checkout@v7
 
             - name: Set up Go
-              uses: actions/setup-go@v5
+              uses: actions/setup-go@v7
               with:
                   go-version: '1.27.x'
                   cache: true
@@ -56,7 +56,7 @@ jobs:
                   Get-ChildItem "$env:GITHUB_WORKSPACE/windows-artifacts"
 
             - name: Upload artifacts
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v7
               with:
                   name: windows-native
                   path: windows-artifacts/*
@@ -94,7 +94,7 @@ jobs:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
             - name: Publish GitHub release
-              uses: softprops/action-gh-release@v2
+              uses: softprops/action-gh-release@v3
               with:
                   tag_name: ${{ steps.release.outputs.tag }}
                   name: ${{ steps.release.outputs.name }}
@@ -113,16 +113,16 @@ jobs:
             contents: write
         steps:
             - name: Checkout
-              uses: actions/checkout@v4
+              uses: actions/checkout@v7
 
             - name: Set up Go
-              uses: actions/setup-go@v5
+              uses: actions/setup-go@v7
               with:
                   go-version: '1.27.x'
                   cache: true
 
             - name: Set up Java
-              uses: actions/setup-java@v4
+              uses: actions/setup-java@v5
               with:
                   distribution: temurin
                   java-version: '17'
@@ -136,16 +136,27 @@ jobs:
                   "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 
             - name: Install mygo CLI
-              run: go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.11
+              run: go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.13
+
+            # The keystore is committed at .github/workflows/RandomWallpaper.keystore;
+            # only its passwords come from secrets.
+            - name: Check release keystore
+              run: |
+                  if [ ! -f .github/workflows/RandomWallpaper.keystore ]; then
+                      echo "::error::.github/workflows/RandomWallpaper.keystore is missing from the repository."
+                      exit 1
+                  fi
 
             - name: Build Android package
               env:
                   ANDROID_HOME: /usr/local/lib/android/sdk
                   ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+                  MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MYGO_ANDROID_KEYSTORE_PASSWORD }}
+                  MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.MYGO_ANDROID_KEY_PASSWORD }}
               run: mygo build -platform android
 
             - name: Upload artifacts
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v7
               with:
                   name: android-build
                   path: |

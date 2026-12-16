@@ -326,10 +326,10 @@ func reddit(cfg map[string]interface{}, blocked []string, name string, count int
 		Data struct {
 			Children []struct {
 				Data struct {
-					PostHint string `json:"post_hint"`
-					Over18   bool   `json:"over_18"`
+					PostHint  string `json:"post_hint"`
+					Over18    bool   `json:"over_18"`
 					Permalink string `json:"permalink"`
-					Preview  struct {
+					Preview   struct {
 						Images []struct {
 							Source struct {
 								URL    string  `json:"url"`
@@ -465,11 +465,17 @@ func palace(cfg map[string]interface{}, blocked []string, name string, count int
 		}
 	}
 	cat := cfgInt(cfg, "category-id", 624)
-	fourK := cfgBool(cfg, "desktop-4k-only", true)
+	// device is the 电脑/手机 tag: the search's is_pc / is_wap filter, and the shape of the size picked from each artwork's download list.
+	device := cfgStr(cfg, "device", "pc")
+	if device != "wap" {
+		device = "pc"
+	}
 	fetchPage := func(p int) string {
 		q := fmt.Sprintf("%s?category_id=%d&p=%d&pagesize=24&_=%d", endpoint, cat, p, time.Now().UnixMilli())
-		if fourK {
-			q += "&is_pc=1&is_four_k=1&is_wap=0"
+		if device == "wap" {
+			q += "&is_wap=1"
+		} else {
+			q += "&is_pc=1"
 		}
 		b, err := httpGet(q, map[string]string{"X-Requested-With": "XMLHttpRequest", "Referer": pageURL})
 		if err != nil {
@@ -520,11 +526,8 @@ func palace(cfg map[string]interface{}, blocked []string, name string, count int
 			continue
 		}
 		html := string(b)
-		urls := matchImages(html, d, `(?i)https?://img\.dpm\.org\.cn/Uploads/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)`)
-		if len(urls) == 0 {
-			urls = matchImages(html, d, `(?i)https?://[\w.-]*dpm\.org\.cn/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)`)
-		}
-		if best := bestVariant(urls); best != "" {
+		best := palaceVariant(palaceVariants(html, d), device)
+		if best != "" {
 			if _, ok := cand[best]; !ok {
 				cand[best] = d
 				order = append(order, best)
@@ -583,6 +586,80 @@ func bestVariant(urls []string) string {
 		}
 		if w > bw || (w == bw && landscape && !bl) {
 			best, bw, bl = u, w, landscape
+		}
+	}
+	return best
+}
+
+// palaceCand is one downloadable size of a Palace Museum artwork, with the dimensions that say its shape: the size the page states beside the link, or one the file name carries.
+type palaceCand struct {
+	url  string
+	w, h int
+}
+
+// rePalaceVariant matches a download link and the size label that follows it, as in <a data-urls="URL">1280 X 800</a> or >1080*1920</a>.
+var rePalaceVariant = regexp.MustCompile(`(?is)data-urls=["']([^"']+)["'][^>]*>\s*(\d+)\s*[x*×]\s*(\d+)`)
+
+// reNameSize reads a size out of a file name: a `_2560-1440-` segment, or the `19201080-` run the newer uploads carry at the front of the name.
+var reNameSize = regexp.MustCompile(`_(\d{3,5})-(\d{3,5})-`)
+var reNameSquash = regexp.MustCompile(`^(\d{4})(\d{3,4})`)
+
+// palaceVariants lists the sizes a detail page offers, skipping the UI chrome the site serves from /static/ paths.
+// The size labels of the download list are the truth; when a page carries none to parse, only the file names that state a size stand in.
+// An image of unknown size is left out: a pick must be the largest of the device's direction, which an unknown size cannot claim.
+func palaceVariants(html, base string) []palaceCand {
+	var out []palaceCand
+	seen := map[string]bool{}
+	add := func(a string, w, h int) {
+		if a == "" || !reImgExt.MatchString(a) || seen[a] {
+			return
+		}
+		if u, err := url.Parse(a); err != nil || strings.Contains(strings.ToLower(u.Path), "/static/") {
+			return
+		}
+		seen[a] = true
+		out = append(out, palaceCand{url: a, w: w, h: h})
+	}
+	for _, m := range rePalaceVariant.FindAllStringSubmatch(html, -1) {
+		w, _ := strconv.Atoi(m[2])
+		h, _ := strconv.Atoi(m[3])
+		add(absURL(m[1], base), w, h)
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, u := range matchImages(html, base, `(?i)https?://[\w.-]*dpm\.org\.cn/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)`) {
+		name := u
+		if i := strings.LastIndexAny(name, "/?"); i >= 0 {
+			name = name[i+1:]
+		}
+		var w, h int
+		if m := reNameSize.FindStringSubmatch(name); m != nil {
+			w, _ = strconv.Atoi(m[1])
+			h, _ = strconv.Atoi(m[2])
+		} else if m := reNameSquash.FindStringSubmatch(name); m != nil {
+			w, _ = strconv.Atoi(m[1])
+			h, _ = strconv.Atoi(m[2])
+		}
+		add(u, w, h)
+	}
+	return out
+}
+
+// palaceVariant picks the largest of the sizes the device tag wants: landscape for 电脑, portrait for 手机.
+// Nothing else qualifies — a page with no size of that direction yields no wallpaper — so what comes back is always the largest resolution of its direction.
+func palaceVariant(cands []palaceCand, device string) string {
+	best, bestArea := "", -1
+	for _, c := range cands {
+		match := c.w > c.h
+		if device == "wap" {
+			match = c.h > c.w
+		}
+		if !match {
+			continue
+		}
+		if area := c.w * c.h; area > bestArea {
+			best, bestArea = c.url, area
 		}
 	}
 	return best
@@ -660,7 +737,7 @@ func wallhalla(cfg map[string]interface{}, blocked []string, name string, count 
 	uuidRe := `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 	var details []string
 	seen := map[string]bool{}
-	for _, m := range regexp.MustCompile(`(?i)/wallpaper/` + uuidRe).FindAllString(string(b), -1) {
+	for _, m := range regexp.MustCompile(`(?i)/wallpaper/`+uuidRe).FindAllString(string(b), -1) {
 		a := absURL(m, su)
 		if a != "" && !seen[a] {
 			seen[a] = true

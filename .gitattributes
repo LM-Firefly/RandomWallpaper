@@ -1,3 +1,5 @@
 # mygo reads generated Go files byte-for-byte: keep LF on every checkout,
 # or a Windows autocrlf checkout hides native modules from mygo build.
 *.go text eol=lf
+# The release keystore is binary: no end-of-line conversion on checkout.
+*.keystore binary

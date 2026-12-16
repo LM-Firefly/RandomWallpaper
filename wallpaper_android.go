@@ -3,7 +3,7 @@
 package main
 
 import (
-	wallmod "github.com/LM-Firefly/RandomWallpaper/modules/wallpaper"
+	wallmod "github.com/lmfirefly/randomwallpaper/modules/wallpaper"
 )
 
 // Android sets the wallpaper through the wallpaper native module (WallpaperManager in Kotlin).
@@ -13,32 +13,29 @@ func SetWallpaperAll(path, mode string) error {
 		logError("wallpaper", "android module: %v", err)
 		return err
 	}
-	return w.SetWallpaper(path, mode)
+	return w.SetWallpaper(path)
 }
 
 func MonitorCount() (int, error) { return 1, nil }
 
 func SetWallpaperForMonitor(index int, path, mode string) error { return SetWallpaperAll(path, mode) }
 
-// Android's WallpaperManager has no per-image scaling mode here; the system crops/centers the bitmap itself,
-// except for "scroll" which is applied when the wallpaper is set.
+// Android's WallpaperManager has no per-image scaling mode here; the system crops/centers the bitmap itself.
 func SetPosition(mode string) error { return nil }
 
-// CanScrollWallpaper reports that Android can hand the launcher a wallpaper wider than the screen,
-// which pans while the home screen scrolls.
-func CanScrollWallpaper() bool { return true }
-
-// CanCropWallpaper reports that Android has its own crop-and-set UI.
+// CanCropWallpaper reports that the app draws its own crop UI: the preview's screen-shaped viewport.
 func CanCropWallpaper() bool { return true }
 
-// CropAndSetWallpaper opens Android's crop-and-set UI for the image.
-func CropAndSetWallpaper(path string) error {
+// CropAndSetWallpaper applies the region left, top, right, bottom (fractions of the image) as the
+// system wallpaper's visible range: the screen shows the region's center, and a launcher that
+// scrolls the wallpaper reveals the rest of it.
+func CropAndSetWallpaper(path string, left, top, right, bottom float64) error {
 	w, err := wallmod.NewSystemWallpaper()
 	if err != nil {
 		logError("wallpaper", "android module: %v", err)
 		return err
 	}
-	return w.CropAndSetWallpaper(path)
+	return w.SetWallpaperVisible(path, left, top, right, bottom)
 }
 
 // systemWallpaperPath is not exposed by the native module;

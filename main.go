@@ -69,10 +69,11 @@ type app struct {
 	panLastY    float32
 	quitting    bool
 	fonts       map[string]bool
-	page        *ui.ScrollState
+	pages       [3]*ui.ScrollState
 	win         *mygo.Window
 	tray        *mygo.Tray
 	lastFetch   time.Time
+	lastApplied time.Time
 	saveSig     string
 }
 
@@ -99,7 +100,7 @@ func newApp(state PersistedState) *app {
 		previewZoom: ui.NewSignal[float32](1),
 		previewOff:  ui.NewSignal(ui.Point{}),
 		fonts:       map[string]bool{},
-		page:        ui.NewScrollState(),
+		pages:       [3]*ui.ScrollState{ui.NewScrollState(), ui.NewScrollState(), ui.NewScrollState()},
 		lastFetch:   time.Now(),
 		g: settingsSignals{
 			scaling:      ui.NewSignal(g.ScalingMode),
@@ -169,39 +170,55 @@ func (a *app) clearHistory() {
 	a.status.Set(tr("History cleared."))
 }
 
-func (a *app) spawnFetch() {
+// startFetch marks a fetch in flight and returns the sources it reads; nil when
+// one already runs. UI thread.
+func (a *app) startFetch() []SourceMeta {
 	if a.fetching.Peek() {
-		return
+		return nil
 	}
 	a.fetching.Set(true)
 	a.status.Set(tr("Fetching…"))
+	a.lastFetch = time.Now()
 	a.syncGeneral()
-	sources := append([]SourceMeta(nil), a.state.Sources...)
+	return append([]SourceMeta(nil), a.state.Sources...)
+}
+
+// finishFetch records a fetch's outcome: history, backdrop and status. UI thread.
+func (a *app) finishFetch(entries []HistoryEntry, err error) {
+	a.fetching.Set(false)
+	if err != nil {
+		logError("fetch", "%v", err)
+		a.status.Set(tr("Failed") + ": " + err.Error())
+		return
+	}
+	a.lastApplied = time.Now()
+	hist := append(entries, a.history.Peek()...)
+	limit := a.state.General.HistoryLength
+	if limit < 2 {
+		limit = 2
+	}
+	for len(hist) > limit {
+		old := hist[len(hist)-1]
+		hist = hist[:len(hist)-1]
+		_ = os.Remove(old.Path)
+		delete(a.bms, fmt.Sprintf("480:%s", old.Path))
+	}
+	a.history.Set(hist)
+	a.state.History = hist
+	_ = saveState(a.state)
+	a.refreshBackdrop()
+	a.status.Set(tr("Idle"))
+}
+
+func (a *app) spawnFetch() {
+	sources := a.startFetch()
+	if sources == nil {
+		return
+	}
 	go func() {
 		entries, err := a.fetchAll(sources)
 		a.win.Update(func() {
-			a.fetching.Set(false)
-			if err != nil {
-				logError("fetch", "%v", err)
-				a.status.Set(tr("Failed") + ": " + err.Error())
-				return
-			}
-			hist := append(entries, a.history.Peek()...)
-			limit := a.state.General.HistoryLength
-			if limit < 2 {
-				limit = 2
-			}
-			for len(hist) > limit {
-				old := hist[len(hist)-1]
-				hist = hist[:len(hist)-1]
-				_ = os.Remove(old.Path)
-				delete(a.bms, fmt.Sprintf("480:%s", old.Path))
-			}
-			a.history.Set(hist)
-			a.state.History = hist
-			_ = saveState(a.state)
-			a.refreshBackdrop()
-			a.status.Set(tr("Idle"))
+			a.finishFetch(entries, err)
 		})
 	}()
 }
@@ -276,11 +293,15 @@ func (a *app) fetchAll(sources []SourceMeta) ([]HistoryEntry, error) {
 	return fetched, nil
 }
 
-// download fetches an image, retrying once for flaky links/timeouts.
-func download(url string) ([]byte, error) {
+// download fetches an image, retrying once for flaky links/timeouts. A local
+// folder source hands a file path instead of a URL: it is read from disk.
+func download(raw string) ([]byte, error) {
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return os.ReadFile(raw)
+	}
 	var last error
 	for attempt := 1; attempt <= 2; attempt++ {
-		data, err := httpGet(url, nil)
+		data, err := httpGet(raw, nil)
 		if err == nil {
 			return data, nil
 		}
@@ -368,6 +389,7 @@ func main() {
 		return
 	}
 	a := newApp(loadState())
+	a.registerBackgroundFetch()
 	setLocale(a.state.General.Language)
 	setLogLevel(a.state.General.LogLevel)
 	logInfo("app", "started version=%s portable=%v", version, portableDataDir() != "")
@@ -403,18 +425,33 @@ func main() {
 		if a.state.General.FetchOnStartup {
 			a.spawnFetch()
 		}
+		// The wakeup alarm starts the app without a window for a fetch: run it
+		// now rather than waiting for the timer below.
+		if a.state.General.AutoFetch && consumeAlarmTrigger() {
+			a.spawnFetch()
+		}
+		// The system file manager shows these directories through the documents
+		// native module: the log and the cached wallpapers can be copied out of it.
+		for _, root := range documentsRoots() {
+			logInfo("documents", "file manager entry: %s", root)
+		}
+		go syncBackgroundFetch(a.state.General)
 		go func() {
 			for {
 				time.Sleep(30 * time.Second)
+				fired := consumeAlarmTrigger()
 				a.win.Update(func() {
 					a.refreshBackdrop()
 					g := a.state.General
 					if !g.AutoFetch || a.fetching.Peek() {
 						return
 					}
+					if fired {
+						a.spawnFetch()
+						return
+					}
 					interval := time.Duration(max(1, g.Hours*60+g.Minutes)) * time.Minute
 					if time.Since(a.lastFetch) >= interval {
-						a.lastFetch = time.Now()
 						a.spawnFetch()
 					}
 				})

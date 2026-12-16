@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Launching the app at boot needs the background activity launch exemption this grants. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <application>
+        <!-- Starts the app after boot when autostart is enabled in its preferences. -->
+        <receiver
+            android:name="com.github.lmfirefly.randomwallpaper.modules.autostart.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <!-- Boot receivers cannot start activities; a foreground service relays the launch past the receiver's short window. -->
+        <service
+            android:name="com.github.lmfirefly.randomwallpaper.modules.autostart.BootLaunchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="autostart: launch the app once after the device boots" />
+        </service>
+    </application>
+</manifest>

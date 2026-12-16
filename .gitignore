@@ -24,3 +24,9 @@ Desktop.ini
 .env
 .env.*
 !.env.example
+android-verify/
+
+# ─── Android signing ──────────────────────────────────────────────────
+# The release keystore is committed at .github/workflows/RandomWallpaper.keystore
+# (CI signs with it directly); only its passwords stay in CI secrets.
+*.jks

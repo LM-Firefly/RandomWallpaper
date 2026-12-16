@@ -43,6 +43,7 @@ var zh = map[string]string{
 	"Open Save Folder": "打开保存文件夹", "Clear History": "清空历史", "Browse": "浏览",
 	"Add Source": "添加来源", "Edit": "编辑", "Delete": "删除", "Save": "保存",
 	"Set as wallpaper": "设为壁纸", "Open Link": "打开链接", "Crop": "裁剪",
+	"Drag or pinch to choose the visible area": "拖动或双指缩放，选择屏幕显示的范围",
 	"Wallpaper": "壁纸", "Auto-Fetching": "自动获取", "Startup": "启动",
 	"Notifications & Logs": "通知与日志", "Appearance": "外观", "About": "关于",
 	"Scaling mode": "缩放模式", "Fill": "填充", "Fit": "适应", "Stretch": "拉伸",
@@ -56,6 +57,7 @@ var zh = map[string]string{
 	"Hours":                            "小时", "Minutes": "分钟",
 	"Fetch on startup":                 "启动时获取",
 	"Start with Windows":               "随 Windows 启动",
+	"Start on boot":                    "开机自启",
 	"Start minimized to tray":          "启动时最小化到托盘",
 	"Show notifications":               "显示通知",
 	"Log level":                        "日志级别",
@@ -75,6 +77,10 @@ var zh = map[string]string{
 	"Idle": "空闲", "Fetching…": "获取中…",
 	"Close": "关闭",
 	"Increase": "增加", "Decrease": "减少",
+	"Wallpaper set wider for scrolling": "壁纸已按屏幕加宽一档设置，支持滚动的桌面可左右滑动",
+	"Background switching runs at most once every 15 minutes; the system may delay it to save power.": "后台切换最多每 15 分钟一次；系统可能为省电推迟执行。",
+	"Allow this app to run in the background so switching happens on time.": "请允许本应用在后台运行，切换才能按时进行。",
+	"Device": "设备", "Desktop": "电脑", "Phone": "手机",
 }
 
 var de = map[string]string{
@@ -84,10 +90,16 @@ var de = map[string]string{
 	"Browse": "Durchsuchen", "Add Source": "Quelle hinzufügen", "Edit": "Bearbeiten",
 	"Delete": "Löschen", "Save": "Speichern", "Set as wallpaper": "Als Hintergrund setzen",
 	"Open Link": "Link öffnen", "Crop": "Zuschneiden", "About": "Über", "Version": "Version",
+	"Drag or pinch to choose the visible area": "Ziehen oder zoomen, um den sichtbaren Bereich zu wählen",
 	"Data folder": "Datenordner", "Check for updates": "Nach Updates suchen",
 	"Up to date": "Aktuell", "New version available": "Neue Version verfügbar",
 	"Open release page": "Release-Seite öffnen", "Update check failed": "Update-Prüfung fehlgeschlagen",
 	"Failed": "Fehlgeschlagen", "Language": "Sprache", "Auto (system)": "Automatisch (System)",
+	"Start on boot": "Beim Systemstart starten",
 	"Close": "Schließen",
 	"Increase": "Erhöhen", "Decrease": "Verringern",
+	"Wallpaper set wider for scrolling": "Hintergrund breiter für Scrollen eingestellt",
+	"Background switching runs at most once every 15 minutes; the system may delay it to save power.": "Hintergrundwechsel läuft höchstens alle 15 Minuten; das System kann ihn zum Stromsparen verzögern.",
+	"Allow this app to run in the background so switching happens on time.": "Erlauben Sie dieser App Hintergrundaktivität, damit der Wechsel pünktlich läuft.",
+	"Device": "Gerät", "Desktop": "Desktop", "Phone": "Handy",
 }

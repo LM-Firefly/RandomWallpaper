@@ -8,7 +8,7 @@ plugins {
 }
 
 android {
-    namespace = "com.github.lm_firefly.randomwallpaper.modules.wallpaper"
+    namespace = "com.github.lmfirefly.randomwallpaper.modules.wallpaper"
 }
 
 dependencies {

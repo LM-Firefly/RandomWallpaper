@@ -15,9 +15,9 @@ func SetPosition(mode string) error { return nil }
 
 func CanCropWallpaper() bool { return false }
 
-func CropAndSetWallpaper(path string) error { return errors.ErrUnsupported }
-
-func CanScrollWallpaper() bool { return false }
+func CropAndSetWallpaper(path string, left, top, right, bottom float64) error {
+	return errors.ErrUnsupported
+}
 
 // systemWallpaperPath is unsupported here; callers fall back to app state.
 func systemWallpaperPath() string { return "" }

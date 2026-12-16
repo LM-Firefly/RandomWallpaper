@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 
 	// Registers the WebP decoder for ui.DecodeBitmapScaled: it decodes through image.Decode, and sources hand out .webp files.
 	_ "golang.org/x/image/webp"
@@ -28,38 +30,47 @@ var (
 )
 
 // previewState is the wallpaper the preview shows, nil while it is closed.
-type previewState struct{ Path string }
+type previewState struct {
+	Path string
+	Crop bool // opened as the crop UI: confirming applies the framed range, widened for scrolling launchers
+}
 
 func (a *app) view() {
 	c := ui.Current()
 	a.size = c.Size()
+	safe := c.SafeArea()
 	a.watchSettings()
 	a.applyThemeEffect()
 	a.watchLanguage()
 	a.watchAutostart()
 	a.watchPreview()
-	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(cCanvas)).Draw(func(p *ui.Painter, r ui.Rect) {
-		// The wallpaper sits under everything so the glass bars and popups have something to frost; a wash keeps the light theme readable.
-		if bm := a.bg.Peek(); bm != nil {
-			p.Image(bm, r, ui.Cover)
-			p.Fill(r, style.RGBA(255, 255, 255, 0.06), 0)
-		}
-	})
-	ui.Effect(func() {
-		a.bg.Get()
-		root.Repaint()
-	})
+	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(cCanvas))
 	a.refreshBackdrop()
 	root.Children(func() {
+		// The wallpaper sits under everything so the glass bars and popups have something to frost; a wash keeps the light theme readable.
+		// The engine's root keeps the view inside the safe area and paints its own background there, so the backdrop reaches out over the insets to cover the window.
+		backdrop := ui.Box().Style(style.Dynamic(func() style.Attr {
+			sa := safe.Get()
+			return style.Of(style.Position(style.Absolute), style.Top(-sa.Top), style.Right(-sa.Right), style.Bottom(-sa.Bottom), style.Left(-sa.Left))
+		})).Draw(func(p *ui.Painter, r ui.Rect) {
+			if bm := a.bg.Peek(); bm != nil {
+				p.Image(bm, r, ui.Cover)
+				p.Fill(r, style.RGBA(255, 255, 255, 0.06), 0)
+			}
+		})
+		ui.Effect(func() {
+			a.bg.Get()
+			backdrop.Repaint()
+		})
 		ui.Dynamic(func() {
 			a.langVer.Get()
-			// The bars float over the content, which scrolls under their glass.
+			// The tabs' pages swipe across, a whole page a throw (mobile.PageView), each scrolling on its own; the bars float over them, the content scrolling under their glass.
 			// A pressed drag on what does not take the press itself — cards, texts, the gaps between them — pans the page, so the touchpad's tap-drag scrolls as two fingers do.
-			page := ui.ScrollView().Style(style.Grow(1), style.Padding(76, 24, 52, 24), style.Gap(16)).ScrollbarInsets(style.Edges{Top: 76, Bottom: 52}).TrackScroll(a.page)
-			a.dragScroll(page)
-			page.Children(func() {
-				ui.DynamicOn(a.tab.Get, func(tab int) {
-					switch tab {
+			mobile.PageView(a.tab, 3, func(i int) {
+				page := ui.ScrollView().Style(style.Grow(1), style.Padding(76, 24, 52, 24), style.Gap(16)).ScrollbarInsets(style.Edges{Top: 76, Bottom: 52}).TrackScroll(a.pages[i])
+				a.dragScroll(page)
+				page.Children(func() {
+					switch i {
 					case 0:
 						a.general()
 					case 1:
@@ -69,10 +80,17 @@ func (a *app) view() {
 					}
 				})
 			})
-			ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Justify(style.Center), style.Padding(10, 16)).Material(glassPane).Children(func() {
+			// The bars reach out over the safe area, the way mobile.BottomBar's background does, and pad by what they reached so their content keeps its place.
+			ui.Row().Style(style.Position(style.Absolute), style.Justify(style.Center), style.Dynamic(func() style.Attr {
+				sa := safe.Get()
+				return style.Of(style.Top(-sa.Top), style.Left(-sa.Left), style.Right(-sa.Right), style.Padding(10+sa.Top, 16+sa.Left, 10, 16+sa.Right))
+			})).Material(glassPane).Children(func() {
 				ui.Tabs(a.tab, tr("General"), tr("Wallpaper Sources"), tr("History"))
 			})
-			ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Padding(8, 16)).Material(glassPane).Children(func() {
+			ui.Row().Style(style.Position(style.Absolute), style.Dynamic(func() style.Attr {
+				sa := safe.Get()
+				return style.Of(style.Bottom(-sa.Bottom), style.Left(-sa.Left), style.Right(-sa.Right), style.Padding(8, 16+sa.Left, 8+sa.Bottom, 16+sa.Right))
+			})).Material(glassPane).Children(func() {
 				ui.Text(a.status).Style(style.FontSize(13), style.TextColor(cGray))
 			})
 		})
@@ -105,6 +123,7 @@ func (a *app) watchSettings() {
 		a.syncGeneral()
 		setLogLevel(a.state.General.LogLevel)
 		a.maybeSave()
+		go syncBackgroundFetch(a.state.General)
 	})
 }
 
@@ -259,6 +278,80 @@ func selectChevron(color style.Color) {
 	})
 }
 
+// glassSwitch is Switch's behavior and knob with a glass track:
+//
+//	ui.Switch paints a solid track in its Draw, over any material,
+//	so the track is rebuilt here as a Clear-glass pill with a translucent wash on it — gray off,
+//	added accent as the knob slides, where the framework's fill blends solidly.
+func glassSwitch(on *ui.Signal[bool]) ui.Element {
+	el := ui.SwitchBase(on).Style(
+		style.Width(36), style.Height(20), style.Radius(10), style.NoShrink(true),
+	)
+	el.Material(glassCtl)
+	k := newKnobTween(posOf(on.Peek()))
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		t := p.Theme()
+		pos := k.at(p, 140*time.Millisecond)
+		off := t.Resolve(t.Border).Mix(t.Resolve(t.Text), 0.15)
+		off.A = 70
+		onC := t.Resolve(t.Accent)
+		onC.A = 140
+		// Inset by the glass's bezel, so its lit rim stays around the wash.
+		wash := ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
+		p.Fill(wash, off.Mix(onC, pos), wash.H/2)
+		const in = 2
+		d := r.H - 2*in
+		knob := ui.Rect{X: r.X + in + pos*(r.W-r.H), Y: r.Y + in, W: d, H: d}
+		p.Shadow(knob, d/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.25))
+		p.Fill(knob, style.RGB(255, 255, 255), d/2)
+	})
+	ui.Effect(func() {
+		k.set(posOf(on.Get()))
+		el.Repaint()
+	})
+	return el
+}
+
+// knobTween eases the knob from where it shows to where it goes, as the
+// framework's unexported tween does, painted by a Draw that asks for its frames.
+type knobTween struct {
+	from, to, shown float32
+	start           time.Time
+	turned          bool
+}
+
+func newKnobTween(v float32) *knobTween { return &knobTween{from: v, to: v, shown: v} }
+
+func (k *knobTween) set(to float32) {
+	if to == k.to {
+		return
+	}
+	k.from, k.to, k.turned = k.shown, to, true
+}
+
+func (k *knobTween) at(p *ui.Painter, d time.Duration) float32 {
+	if k.turned {
+		k.turned, k.start = false, p.Now()
+	}
+	el := p.Now().Sub(k.start)
+	if k.from == k.to || el >= d || p.ReduceMotion() {
+		k.from, k.shown = k.to, k.to
+		return k.to
+	}
+	f := float32(el) / float32(d)
+	f = 1 - (1-f)*(1-f)*(1-f)
+	p.AnimationFrame()
+	k.shown = k.from + (k.to-k.from)*f
+	return k.shown
+}
+
+func posOf(b bool) float32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func clampF(v, lo, hi float32) float32 {
 	return min(max(v, lo), hi)
 }
@@ -267,10 +360,13 @@ func clampF(v, lo, hi float32) float32 {
 // while Android's fingers pan natively already, and a draggable element would take them from the scroll container instead (touch.go's dragsPress).
 func dragPans() bool { return runtime.GOOS != "android" }
 
+// panState is the scroll of the tab's page, which a press starts on: the pager commits the tab only as the pressed drag lets go.
+func (a *app) panState() *ui.ScrollState { return a.pages[a.tab.Peek()] }
+
 // panStart begins a press that may pan the page.
 func (a *app) panStart(ev ui.PointerEvent) {
 	a.panning = dragPans() && ev.Button == 0
-	a.panFrom = a.page.Y()
+	a.panFrom = a.panState().Y()
 	a.panDy = 0
 	a.panLastY = ev.Y
 }
@@ -282,7 +378,8 @@ func (a *app) panMove(ev ui.PointerEvent) {
 	}
 	a.panDy += ev.Y - a.panLastY
 	a.panLastY = ev.Y
-	a.page.ScrollTo(0, clampF(a.panFrom-a.panDy, 0, a.page.MaxY()))
+	st := a.panState()
+	st.ScrollTo(0, clampF(a.panFrom-a.panDy, 0, st.MaxY()))
 }
 
 // panStop ends a pressed drag.
@@ -401,35 +498,48 @@ func (a *app) general() {
 	card(tr("Wallpaper"), func() {
 		a.row(tr("Scaling mode"), func() {
 			modes := []string{"fill", "fit", "stretch", "tile", "center", "span"}
-			if CanScrollWallpaper() {
-				modes = append(modes, "scroll")
+			if a.g.scaling.Peek() == "scroll" {
+				// The old Android scroll mode never did anything (the plain setBitmap already
+				// passes the whole image, and panning is the launcher's own choice): fill.
+				a.g.scaling.Set("fill")
 			}
 			a.field(glassSelect(a.g.scaling, modes, func(s string) string { return s }), 220)
 		})
-		rowInline(tr("Different wallpaper per monitor"), func() {
-			ui.Switch(a.g.multiDisplay, "")
-		})
-		rowInline(tr("Also set as lock screen wallpaper"), func() {
-			ui.Switch(a.g.syncLock, "")
-		})
-		a.row(tr("Post-apply command (PowerShell)"), func() {
-			a.field(glassInput(a.g.postCommand), 320)
-		})
+		// Multi-monitor, lock screen and the post-apply command are Windows features.
+		if runtime.GOOS != "android" {
+			rowInline(tr("Different wallpaper per monitor"), func() {
+				glassSwitch(a.g.multiDisplay)
+			})
+			rowInline(tr("Also set as lock screen wallpaper"), func() {
+				glassSwitch(a.g.syncLock)
+			})
+			a.row(tr("Post-apply command (PowerShell)"), func() {
+				a.field(glassInput(a.g.postCommand), 320)
+			})
+		}
 	})
 	card(tr("History"), func() {
 		rowInline(tr("History length"), func() { a.numberInput(a.g.histLen, 2, 50) })
-		a.row(tr("Save-for-later folder"), func() {
-			a.field(glassInput(a.g.favFolder), 280)
-			glassButton(tr("Browse")).OnClick(func() {
-				if p, err := pickFolder(); err == nil && p != "" {
-					a.g.favFolder.Set(p)
-				}
+		// The save-for-later folder only exists off Android; phones save
+		// each image through Save As instead.
+		if runtime.GOOS != "android" {
+			a.row(tr("Save-for-later folder"), func() {
+				a.field(glassInput(a.g.favFolder), 280)
+				glassButton(tr("Browse")).OnClick(func() {
+					if p, err := pickFolder(); err == nil && p != "" {
+						a.g.favFolder.Set(p)
+					}
+				})
 			})
-		})
+		}
 		ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-			glassButton(tr("Open Save Folder")).OnClick(func() {
-				openPath(cacheDir())
-			})
+			// Android cannot open the app's private cache for the user; the
+			// documents module shows it in the system file manager instead.
+			if runtime.GOOS != "android" {
+				glassButton(tr("Open Save Folder")).OnClick(func() {
+					openPath(cacheDir())
+				})
+			}
 			glassButton(tr("Clear History")).Style(style.TextColor(cRed)).OnClick(func() {
 				a.clearAsk.Set(true)
 			})
@@ -449,20 +559,31 @@ func (a *app) general() {
 	})
 	card(tr("Auto-Fetching"), func() {
 		rowInline(tr("Auto-fetch enabled"), func() {
-			ui.Switch(a.g.autoFetch, "")
+			glassSwitch(a.g.autoFetch)
 		})
 		rowInline(tr("Hours"), func() { a.numberInput(a.g.hours, 0, 23) })
 		rowInline(tr("Minutes"), func() { a.numberInput(a.g.minutes, 1, 59) })
+		if runtime.GOOS == "android" {
+			// The system's scheduler has a 15-minute floor and its own mind about when a run happens; say so where the interval is set.
+			ui.Text(tr("Background switching runs at most once every 15 minutes; the system may delay it to save power.")).Style(style.FontSize(13), style.TextColor(cGray))
+			ui.Text(tr("Allow this app to run in the background so switching happens on time.")).Style(style.FontSize(13), style.TextColor(cGray))
+		}
 		rowInline(tr("Fetch on startup"), func() {
-			ui.Switch(a.g.fetchStartup, "")
+			glassSwitch(a.g.fetchStartup)
 		})
 	})
 	card(tr("Startup"), func() {
+		if runtime.GOOS == "android" {
+			rowInline(tr("Start on boot"), func() {
+				glassSwitch(a.g.startWithWin)
+			})
+			return
+		}
 		rowInline(tr("Start with Windows"), func() {
-			ui.Switch(a.g.startWithWin, "")
+			glassSwitch(a.g.startWithWin)
 		})
 		rowInline(tr("Start minimized to tray"), func() {
-			ui.Switch(a.g.startMin, "")
+			glassSwitch(a.g.startMin)
 		})
 	})
 	card(tr("Appearance"), func() {
@@ -471,7 +592,7 @@ func (a *app) general() {
 	})
 	card(tr("Notifications & Logs"), func() {
 		rowInline(tr("Show notifications"), func() {
-			ui.Switch(a.g.notify, "")
+			glassSwitch(a.g.notify)
 		})
 		a.row(tr("Log level"), func() {
 			names := []string{tr("Silent"), tr("Error"), tr("Warn"), tr("Info"), tr("Debug")}
@@ -601,7 +722,7 @@ func (a *app) sourcesPage() {
 	})
 	ui.For(a.sources, func(s SourceMeta) string { return s.ID }, func(s SourceMeta) {
 		ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.Radius(12)).Material(glassPane).Children(func() {
-			ui.Switch(a.srcEnabled(s.ID, s.Enabled), "").OnChange(func() { a.syncSources() })
+			glassSwitch(a.srcEnabled(s.ID, s.Enabled)).OnChange(func() { a.syncSources() })
 			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 				ui.Text(s.Type.Label()).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(cInk))
 				sub := s.Name
@@ -651,7 +772,7 @@ func (a *app) sourceEditor(d *SourceMeta) {
 		a.field(glassSelect(typeLabel, sourceTypeLabels(), func(l string) string { return l }), 220)
 	})
 	rowInline(tr("Enabled"), func() {
-		ui.Switch(enabled, "")
+		glassSwitch(enabled)
 	})
 	ui.DynamicOn(typeLabel.Get, func(label string) {
 		a.configEditor(d, sourceTypeByLabel(label), cfg)
@@ -721,6 +842,19 @@ func (a *app) configEditor(d *SourceMeta, t SourceType, sigs map[string]*ui.Sign
 		text("post-url", "Post URL", "")
 	case SrcPalaceMuseum:
 		text("page-url", "Page URL", "https://www.dpm.org.cn/lights/royal.html")
+		dev := sigs["device"]
+		if dev == nil {
+			dev = ui.NewSignal(cfgStr(d.Config, "device", "pc"))
+			sigs["device"] = dev
+		}
+		a.row(tr("Device"), func() {
+			a.field(glassSelect(dev, []string{"pc", "wap"}, func(v string) string {
+				if v == "wap" {
+					return tr("Phone")
+				}
+				return tr("Desktop")
+			}), 220)
+		})
 		text("author-name", "Author", "故宫博物院")
 	case SrcWallHere:
 		text("keyword", "Keyword", "wallpaper")
@@ -810,11 +944,9 @@ func (a *app) historyCard(e HistoryEntry) {
 					})
 					if CanCropWallpaper() {
 						glassButton(tr("Crop")).OnClick(func() {
-							if err := CropAndSetWallpaper(e.Path); err != nil {
-								a.status.Set(tr("Failed") + ": " + err.Error())
-								return
-							}
-							a.refreshBackdrop()
+							a.previewZoom.Set(1)
+							a.previewOff.Set(ui.Point{})
+							a.preview.Set(&previewState{Path: e.Path, Crop: true})
 						})
 					}
 				})
@@ -835,15 +967,23 @@ func (a *app) historyCard(e HistoryEntry) {
 
 // saveFavorite copies a history image into the save-for-later folder.
 func (a *app) saveFavorite(e HistoryEntry) {
+	name := fileName(e.Path)
+	if e.Name != nil {
+		name = *e.Name
+	}
+	// Phones have no writable folder path to keep; the user picks the
+	// destination each save through the storage access framework.
+	if runtime.GOOS == "android" {
+		if _, err := mygo.Dialog.SaveCopy(e.Path, name); err != nil {
+			a.status.Set(tr("Failed") + ": " + err.Error())
+		}
+		return
+	}
 	dir := a.g.favFolder.Peek()
 	if dir == "" {
 		dir = defaultFavoritesDir()
 	}
 	_ = os.MkdirAll(dir, 0o755)
-	name := fileName(e.Path)
-	if e.Name != nil {
-		name = *e.Name
-	}
 	data, err := os.ReadFile(e.Path)
 	if err == nil {
 		_ = os.WriteFile(filepath.Join(dir, name), data, 0o644)
@@ -855,14 +995,18 @@ func (a *app) previewDialog() {
 	ui.DialogFor(a.preview, func(p *previewState, panel ui.Element) {
 		bmSig := a.bm(p.Path, 2560)
 		panel.Style(
-			style.Padding(1), style.Radius(10), style.Background(cCard),
+			style.Padding(1), style.Radius(10),
+			// The rim the picture leaves is the panel's only face: the glass
+			// material's lit rim draws it, as on the cards, so the panel
+			// clears Dialog's look outline and its background.
+			style.Background(style.RGBA(0, 0, 0, 0)), style.BorderWidth(0),
 			// DialogFor's look caps panels at 560 wide; the preview viewport
 			// needs the window's width.
 			style.MaxWidth(style.Percent(100)),
 			style.Shadow(style.BoxShadow{Y: 12, Blur: 32, Color: style.RGBA(0, 0, 0, 0.16)}),
-		)
+		).Material(glassPane)
 		ui.Show(func() bool { return bmSig.Get() != nil }, func() {
-			a.previewView(bmSig.Peek())
+			a.previewView(bmSig.Peek(), p)
 		}, func() {
 			ui.Column().Style(style.Align(style.Center)).Children(func() {
 				ui.Text(tr("Fetching…")).Style(style.TextColor(cGray), style.Padding(60, 120))
@@ -876,18 +1020,27 @@ func (a *app) previewDialog() {
 
 // previewView draws the decoded preview, with pinch or buttons zooming
 // and a drag panning; the image grows over a fixed viewport that clips it.
-func (a *app) previewView(bm *ui.Bitmap) {
+// As the crop UI (p.Crop) the viewport frames what the screen will show, and
+// confirming applies that range, its short side widened so a launcher that
+// scrolls the wallpaper can reveal the rest.
+func (a *app) previewView(bm *ui.Bitmap, p *previewState) {
 	w, h := bm.Size()
 	zoom := a.previewZoom
 	off := a.previewOff
 	// In portrait the preview takes the screen's own shape, like the wallpaper will; cover crops what does not fit, and pan and zoom reveal the rest.
 	viewport := func() (vw, vh, fit float32) {
 		s := a.size.Get()
-		if s.Height > s.Width {
-			vw, vh = s.Width*0.92, s.Height*0.92
+		// The dialog's backdrop pads 24 DIPs a side and the panel 1 more, so
+		// the viewport keeps a DIP inside what they leave of the window: 92%
+		// of it would stand out of the panel on a phone, where the window is
+		// but 360 DIPs wide.
+		roomW, roomH := s.Width-52, s.Height-52
+		if p.Crop || s.Height > s.Width {
+			k := min(roomW/s.Width, roomH/s.Height, 1)
+			vw, vh = s.Width*k, s.Height*k
 			return vw, vh, max(vw/float32(w), vh/float32(h))
 		}
-		k := min(s.Width*0.86/float32(w), s.Height*0.82/float32(h), 1)
+		k := min(s.Width*0.86/float32(w), s.Height*0.82/float32(h), roomW/float32(w), roomH/float32(h), 1)
 		return float32(w) * k, float32(h) * k, k
 	}
 	clampOff := func() {
@@ -902,6 +1055,58 @@ func (a *app) previewView(bm *ui.Bitmap) {
 	zoomBy := func(f float32) {
 		zoom.Set(clampF(zoom.Peek()*f, 1, 6))
 		clampOff()
+	}
+	// applyCrop turns the framed viewport into the image's visible rect,
+	// widened on its short side: the screen shows the framed range and a
+	// launcher that scrolls the wallpaper can reveal the extra width.
+	applyCrop := func() {
+		vw, vh, fit := viewport()
+		s := fit * zoom.Peek()
+		o := off.Peek()
+		ix, iy := (vw-float32(w)*s)/2+o.X, (vh-float32(h)*s)/2+o.Y
+		x0 := clampF(-ix/s, 0, float32(w))
+		y0 := clampF(-iy/s, 0, float32(h))
+		x1 := clampF((vw-ix)/s, 0, float32(w))
+		y1 := clampF((vh-iy)/s, 0, float32(h))
+		// Widen the visible rect on its short side by two more units of the
+		// screen ratio — 9:16 → 11:16, 9:20 → 11:20 — so a launcher that
+		// scrolls the wallpaper can reveal the extra width; the range clamps
+		// to the image's own edges, so a narrow source just shows the whole
+		// thing. The units are the ratio's smallest whole ones: 0.45 reads
+		// 9:20, not 45:100.
+		ratio := vw / vh
+		shortIsWidth := ratio <= 1
+		if !shortIsWidth {
+			ratio = 1 / ratio
+		}
+		widen := float32(1)
+		for l := 1; l <= 64; l++ {
+			n := ratio * float32(l)
+			m := float32(int(n + 0.5))
+			if m >= 1 && n-m < 0.02 && m-n < 0.02 {
+				widen = (m + 2) / m
+				break
+			}
+		}
+		cx, cy := (x0+x1)/2, (y0+y1)/2
+		if shortIsWidth {
+			halfW := (x1 - x0) * widen / 2
+			x0 = clampF(cx-halfW, 0, float32(w))
+			x1 = clampF(cx+halfW, 0, float32(w))
+		} else {
+			halfH := (y1 - y0) * widen / 2
+			y0 = clampF(cy-halfH, 0, float32(h))
+			y1 = clampF(cy+halfH, 0, float32(h))
+		}
+		if err := CropAndSetWallpaper(p.Path,
+			float64(x0)/float64(w), float64(y0)/float64(h),
+			float64(x1)/float64(w), float64(y1)/float64(h)); err != nil {
+			a.status.Set(tr("Failed") + ": " + err.Error())
+			return
+		}
+		a.refreshBackdrop()
+		a.status.Set(tr("Wallpaper set wider for scrolling"))
+		a.preview.Set(nil)
 	}
 	view := ui.Box().Style(
 		style.Width(func() style.Length { vw, _, _ := viewport(); return style.Px(vw) }),
@@ -943,11 +1148,23 @@ func (a *app) previewView(bm *ui.Bitmap) {
 			style.Left(func() float32 { vw, _, f := viewport(); return (vw-float32(w)*f*zoom.Get())/2 + off.Get().X }),
 			style.Top(func() float32 { _, vh, f := viewport(); return (vh-float32(h)*f*zoom.Get())/2 + off.Get().Y }),
 		)
+		if p.Crop {
+			ui.Row().Style(
+				style.Position(style.Absolute), style.Top(10), style.Left(0), style.Right(0), style.Justify(style.Center),
+			).Children(func() {
+				ui.Box().Style(style.Padding(6, 12), style.Radius(14)).Material(glassPane).Children(func() {
+					ui.Text(tr("Drag or pinch to choose the visible area")).Style(style.FontSize(13), style.TextColor(cInk))
+				})
+			})
+		}
 		ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(14), style.Justify(style.Center), style.Gap(8)).Children(func() {
 			shade := style.RGBA(0, 0, 0, 0.25)
 			sh := style.Shadow(style.BoxShadow{Y: 4, Blur: 12, Color: shade})
 			glassButton("−").Style(sh).OnClick(func() { zoomBy(1 / 1.5) })
 			glassButton("+").Style(sh).OnClick(func() { zoomBy(1.5) })
+			if p.Crop {
+				glassPrimary(tr("Set as wallpaper")).Style(sh).OnClick(applyCrop)
+			}
 			glassButton(tr("Close")).Style(sh).OnClick(func() { a.preview.Set(nil) })
 		})
 	})

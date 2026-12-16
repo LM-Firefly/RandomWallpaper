@@ -8,6 +8,9 @@ package main
 //   - IDesktopWallpaper is an out-of-proc COM server: a NULL monitorID ("all monitors") hits RPC_X_NULL_REF_POINTER in the proxy stub,
 //     so every monitor is set by its own device path.
 //   - UTF-16 buffers passed as uintptr must be kept alive across the call (runtime.KeepAlive), or the GC can reclaim them mid-call and crash.
+//
+// The interface pointer stays typed (*comIface), never a uintptr turned back into a pointer: that conversion is
+// what vet flags as a possible misuse of unsafe.Pointer, and the typed pointer also keeps the vtable alive.
 
 import (
 	"errors"
@@ -81,6 +84,12 @@ type guid struct {
 	Data4 [8]byte
 }
 
+// comIface is a COM interface pointer: the first word points at its vtable,
+// whose first three slots are IUnknown's. The array's size is only a bound.
+type comIface struct {
+	vtbl *[16]uintptr
+}
+
 var (
 	clsidDesktopWallpaper = guid{0xC2CF3110, 0x460E, 0x4FC1, [8]byte{0xB9, 0xD0, 0x8A, 0x1C, 0x0C, 0x9C, 0xC4, 0xBD}}
 	iidDesktopWallpaper   = guid{0xB92B56A9, 0x8B55, 0x4E14, [8]byte{0x9A, 0x89, 0x01, 0x99, 0xBB, 0xB6, 0xF9, 0x3B}}
@@ -99,28 +108,27 @@ func comInit() {
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED; ignore RPC_E_CHANGED_MODE
 }
 
-func newWallpaper() (uintptr, error) {
-	var iface uintptr
+func newWallpaper() (*comIface, error) {
+	var iface *comIface
 	hr, _, _ := procCoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidDesktopWallpaper)), 0, 4, // CLSCTX_LOCAL_SERVER
 		uintptr(unsafe.Pointer(&iidDesktopWallpaper)), uintptr(unsafe.Pointer(&iface)),
 	)
-	if hr != 0 || iface == 0 {
-		return 0, fmt.Errorf("CoCreateInstance(IDesktopWallpaper) hr=0x%X", hr)
+	if hr != 0 || iface == nil {
+		return nil, fmt.Errorf("CoCreateInstance(IDesktopWallpaper) hr=0x%X", hr)
 	}
 	return iface, nil
 }
 
-func comCall(iface uintptr, index int, args ...uintptr) uintptr {
-	vtable := *(*uintptr)(unsafe.Pointer(iface))
-	fn := *(*uintptr)(unsafe.Pointer(vtable + uintptr(index)*8))
-	all := append([]uintptr{iface}, args...)
+func comCall(iface *comIface, index int, args ...uintptr) uintptr {
+	fn := iface.vtbl[index]
+	all := append([]uintptr{uintptr(unsafe.Pointer(iface))}, args...)
 	r, _, _ := syscall.SyscallN(fn, all...)
 	return r
 }
 
 // setOne sets the wallpaper on one monitor by its device path.
-func setOne(iface uintptr, monitorID uintptr, wide *uint16) uintptr {
+func setOne(iface *comIface, monitorID uintptr, wide *uint16) uintptr {
 	hr := comCall(iface, vtSetWallpaper, monitorID, uintptr(unsafe.Pointer(wide)))
 	runtime.KeepAlive(wide)
 	return hr
@@ -224,7 +232,6 @@ func SetPosition(mode string) error {
 // CanCropWallpaper reports that Windows has no crop UI of its own: the desktop's scaling modes cover it.
 func CanCropWallpaper() bool { return false }
 
-func CropAndSetWallpaper(path string) error { return errors.ErrUnsupported }
-
-// CanScrollWallpaper reports that Windows has no scrolling wallpaper: the desktop's scaling modes cover it.
-func CanScrollWallpaper() bool { return false }
+func CropAndSetWallpaper(path string, left, top, right, bottom float64) error {
+	return errors.ErrUnsupported
+}
