@@ -246,31 +246,34 @@ func (a *app) fetchAll(sources []SourceMeta) ([]HistoryEntry, error) {
 		buckets[i%len(enabled)]++
 	}
 	var fetched []HistoryEntry
+	var sourceErr error
 	for idx, count := range buckets {
-		entries, err := requestSources(enabled[idx], count)
-		if err != nil {
-			if len(entries) == 0 {
-				logError("fetch", "source %s: %v", enabled[idx].Type.Label(), err)
-				return nil, err
-			}
-			logWarn("fetch", "source %s partial (%d of %d): %v", enabled[idx].Type.Label(), len(entries), count, err)
-		}
-		for _, e := range entries {
-			data, err := download(e.Source.ImageDownloadURL)
+		// A bucket is one source's share of the monitors. When its source
+		// fails, the next one takes the turn: only a fetch that got nothing
+		// at all reports the error.
+		for attempt := 0; attempt < len(enabled); attempt++ {
+			src := enabled[(idx+attempt)%len(enabled)]
+			entries, err := fetchSource(src, count)
 			if err != nil {
-				logError("fetch", "download %s: %v", e.Source.ImageDownloadURL, err)
+				logError("fetch", "source %s: %v", src.Type.Label(), err)
+				if sourceErr == nil {
+					sourceErr = err
+				}
 				continue
 			}
-			if err := os.WriteFile(e.Path, data, 0o644); err != nil {
-				logError("fetch", "write %s: %v", e.Path, err)
+			if len(entries) == 0 {
 				continue
 			}
-			fetched = append(fetched, e)
+			fetched = append(fetched, entries...)
+			break
 		}
 	}
 	if len(fetched) == 0 {
-		logWarn("fetch", "no wallpapers downloaded")
-		return nil, fmt.Errorf("no wallpapers downloaded")
+		if sourceErr == nil {
+			sourceErr = fmt.Errorf("no wallpapers downloaded")
+		}
+		logWarn("fetch", "%v", sourceErr)
+		return nil, sourceErr
 	}
 	if a.state.General.MultipleDisplays && len(fetched) >= monitors {
 		for i := 0; i < monitors; i++ {
@@ -291,6 +294,33 @@ func (a *app) fetchAll(sources []SourceMeta) ([]HistoryEntry, error) {
 		runPostCommand(cmd)
 	}
 	return fetched, nil
+}
+
+// fetchSource gets count wallpapers from one source and downloads them. It
+// returns the entries written to the cache, and an error only when the source
+// itself failed: a download that did is logged and skipped.
+func fetchSource(src SourceMeta, count int) ([]HistoryEntry, error) {
+	entries, err := requestSources(src, count)
+	if err != nil && len(entries) == 0 {
+		return nil, err
+	}
+	if err != nil {
+		logWarn("fetch", "source %s partial (%d of %d): %v", src.Type.Label(), len(entries), count, err)
+	}
+	var out []HistoryEntry
+	for _, e := range entries {
+		data, err := download(e.Source.ImageDownloadURL)
+		if err != nil {
+			logError("fetch", "download %s: %v", e.Source.ImageDownloadURL, err)
+			continue
+		}
+		if err := os.WriteFile(e.Path, data, 0o644); err != nil {
+			logError("fetch", "write %s: %v", e.Path, err)
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // download fetches an image, retrying once for flaky links/timeouts. A local
